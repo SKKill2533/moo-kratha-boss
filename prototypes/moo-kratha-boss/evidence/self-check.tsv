@@ -1,0 +1,95 @@
+time	2026-12-24 19:20:29
+keep	lines	0	pinned	0
+checklist	L1	unlisted	-	Look: ร้านริมทางกลางคืน พื้นหลังน้ำเงินเข้ม ไฟราวสีส้มอุ่น โต๊ะสแตนเลส เก้าอี้พลาสติกแดง ลูกค้าแต่ละแบบรูปร่างต่างกัน จุดเด่นคือเตาถ่านเรืองแสงและควันลอยจากกระทะทุกใบ every figure drawn, no emoji, no plain circles *(provisional)*	
+checklist	L2	unlisted	-	View: 2.5D · Camera: มุมเฉียงจากด้านบน เลื่อนและซูมได้ *(provisional)*	
+checklist	F1	unlisted	-	วางของบนตาราง มีภาพตัวอย่างและราคา *(guessed)*	
+checklist	F2	unlisted	-	ลูกค้า 4 แบบ: นักศึกษา ครอบครัว สายกินจุ สายรีวิว *(guessed)*	
+checklist	F3	unlisted	-	ไลน์อาหารหมดได้และต้องเติม มีต้นทุนจริง *(guessed)*	
+checklist	F4	unlisted	-	ตั้งราคาต่อหัวและจำกัดเวลานั่ง *(guessed)*	
+checklist	F5	unlisted	-	จ้างพนักงานเติมของและเก็บโต๊ะ *(guessed)*	
+checklist	F6	unlisted	-	ปลดล็อกกุ้ง ชีส และน้ำจิ้มสูตรเด็ดจากเป้าหมาย *(guessed)*	
+checklist	F7	unlisted	-	สรุปรายรับรายจ่ายและเซฟทุกคืน *(guessed)*	
+checklist	M1	unlisted	-	เริ่มด้วยลานว่างกับเงินก้อนหนึ่ง วางโต๊ะเตาตัวแรก วางไลน์หมู แล้วกดเปิดร้าน.	
+checklist	M2	unlisted	-	ลูกค้าเดินเข้ามา ตักหมู ปิ้งจนควันขึ้น จ่ายเงิน.	
+checklist	M3	unlisted	-	สายกินจุคนแรกมา และถาดหมูเริ่มหมดให้เห็น.	
+checklist	M4	unlisted	-	*(guessed)*	
+checklist	C1	unlisted	-	คืนที่ 3 คนแน่นและสายกินจุมาเป็นกลุ่ม จัดร้านไม่ดีจะขาดทุน.	
+checklist	C2	unlisted	-	เงินหมดคือเจ๊งและเริ่มใหม่.	
+checklist	C3	unlisted	-	หลังจากนั้นค่าเช่าและจำนวนลูกค้าเพิ่มขึ้นทุกคืน.	
+checklist	C4	unlisted	-	*(provisional)*	
+browser	HeadlessChrome/159.0.0.0
+scene	play	0	title
+scene	play	1	play
+digits	log	18px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	20px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	bold 20px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	bold 15px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	bold 19px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	bold 24px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	14px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	16px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	15px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+digits	log	bold 36px "Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif	tabular	0
+measure	step-time	play	0.013	2.900	1432
+lane	play	stop	23.9	583
+uncaught	play	0
+text	play	canvas	692,76,858,183	36.6	13.11	inside	หมูกระทะ 199.-
+text	play	canvas	32,24,41,40	25.5	5.35	inside	฿
+text	play	canvas	59,21,118,43	34.5	14.53	inside	3,800
+text	play	canvas	179,14,290,28	19.5	9.64	inside	เป้าหมาย ฿15,000
+text	play	canvas	401,18,471,39	27.0	15.85	inside	คืนที่ 1/7
+text	play	canvas	512,25,578,39	25.5	13.50	inside	18:45 น.
+text	play	canvas	739,26,761,39	24.0	16.17	inside	3.0
+text	play	canvas	1017,28,1044,41	22.5	10.47	inside	หยุด
+text	play	canvas	1079,26,1093,37	22.5	6.45	inside	x1
+text	play	canvas	1121,26,1137,37	22.5	10.47	inside	x2
+text	play	canvas	1163,26,1179,38	22.5	10.47	inside	x3
+text	play	canvas	1209,26,1250,38	18.0	10.47	inside	ปิดเสียง
+text	play	canvas	23,74,81,88	22.5	7.93	inside	เป้าถัดไป
+text	play	canvas	22,94,150,111	22.5	16.17	inside	รับลูกค้ารวม 10 คน
+text	play	canvas	22,126,124,140	19.5	13.49	inside	ปลดล็อก: ข้าวผัด
+text	play	canvas	23,146,76,163	22.5	7.78	inside	เป้าคืนนี้
+text	play	canvas	22,169,162,185	22.5	15.87	inside	รับ 0/10 คน  (+฿300)
+text	play	canvas	22,196,61,209	19.5	9.46	inside	รายรับ
+text	play	canvas	206,196,222,209	22.5	13.00	inside	฿0
+text	play	canvas	22,216,65,232	19.5	9.46	inside	วัตถุดิบ
+text	play	canvas	200,216,222,229	22.5	10.20	inside	-฿0
+text	play	canvas	23,233,149,249	19.5	9.39	inside	ค่าเช่า + ค่าแรงคืนนี้
+text	play	canvas	183,236,222,249	22.5	10.20	inside	-฿400
+text	play	canvas	22,253,112,269	19.5	9.39	inside	ซื้อของเข้าร้าน
+text	play	canvas	170,256,222,271	22.5	10.03	inside	-฿2,200
+text	play	canvas	1074,74,1146,88	22.5	7.93	inside	ราคาต่อหัว
+text	play	canvas	1089,114,1096,117	30.0	3.94	inside	-
+text	play	canvas	1233,109,1243,119	30.0	3.94	inside	+
+text	play	canvas	1139,103,1192,124	34.5	14.53	inside	฿199
+text	play	canvas	1103,136,1229,153	19.5	13.75	inside	ลูกค้ารับได้ราว ฿190
+text	play	canvas	1075,159,1122,176	22.5	7.93	inside	เวลานั่ง
+text	play	canvas	1119,194,1210,209	24.0	3.94	inside	ไม่จำกัดเวลา
+text	play	canvas	1074,230,1183,247	22.5	7.93	inside	พนักงาน (ต่อคืน)
+text	play	canvas	1075,256,1145,270	22.5	15.85	inside	คนเติมของ
+text	play	canvas	1075,278,1106,290	19.5	9.45	inside	฿350
+text	play	canvas	1170,274,1176,277	25.5	3.94	inside	-
+text	play	canvas	1202,266,1212,281	27.0	16.17	inside	0
+text	play	canvas	1237,269,1246,278	25.5	3.94	inside	+
+text	play	canvas	1075,307,1143,322	22.5	15.85	inside	คนเก็บโต๊ะ
+text	play	canvas	1075,330,1106,342	19.5	9.25	inside	฿300
+text	play	canvas	1170,326,1176,329	25.5	3.94	inside	-
+text	play	canvas	1202,318,1212,333	27.0	15.87	inside	0
+text	play	canvas	1237,321,1246,330	25.5	3.94	inside	+
+text	play	canvas	93,636,127,649	22.5	9.41	inside	฿900
+text	play	canvas	46,680,111,694	22.5	10.47	inside	1  โต๊ะเตา
+text	play	canvas	217,636,251,649	22.5	9.41	inside	฿400
+text	play	canvas	170,682,235,697	22.5	10.47	inside	2  ถาดหมู
+text	play	canvas	341,636,375,649	22.5	9.41	inside	฿250
+text	play	canvas	295,680,358,694	22.5	10.47	inside	3  ถาดผัก
+text	play	canvas	465,636,499,649	22.5	9.41	inside	฿200
+text	play	canvas	421,681,480,694	22.5	10.47	inside	4  เสาไฟ
+text	play	canvas	554,677,595,690	19.5	5.32	inside	ข้าวผัด
+text	play	canvas	679,677,719,693	19.5	5.32	inside	ถาดกุ้ง
+text	play	canvas	806,674,839,690	19.5	5.32	inside	น้ำจิ้ม
+text	play	canvas	925,677,969,690	19.5	5.32	inside	ถาดชีส
+text	play	canvas	1100,633,1180,654	27.0	15.87	inside	คิว 0 กลุ่ม
+text	play	canvas	1085,662,1195,677	24.0	9.46	inside	อีก 128 วิ ปิดรับ
+screen	play	drawn
+shot	play	prototypes/moo-kratha-boss/evidence/play.png
+responds	changed	22

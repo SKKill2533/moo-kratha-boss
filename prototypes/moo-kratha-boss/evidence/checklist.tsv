@@ -1,0 +1,15 @@
+L1	pass	evidence/busy-night5.png	ร้านกลางคืน ไฟราว เตาเรืองแสง โต๊ะสแตนเลส เก้าอี้แดง ควัน
+L2	pass	evidence/busy-night5.png	มุมเฉียง; ลากและซูมในโค้ด index.html:548
+F1	pass	index.html:219	ภาพตัวอย่าง ราคา และเหตุผลเมื่อวางไม่ได้
+F2	pass	evidence/figures.png	4 แบบ รูปร่างต่างกัน
+F3	pass	evidence/busy-night5.png	แถบของเหลือและค่าวัตถุดิบ
+F4	pass	evidence/busy-night5.png	339 บาท จำกัด 90 นาที
+F5	pass	evidence/busy-night5.png	คนเติมของและคนเก็บโต๊ะทำงาน
+F6	pass	evidence/busy-night5.png	ปลดล็อกครบ
+F7	pass	evidence/summary.png	สรุปคืน; เซฟ index.html:276
+M1	pass	index.html:839	สอนทีละขั้น
+M2	pass	evidence/play.png	ลูกค้ากลุ่มแรกนั่งและปิ้ง
+M3	pass	evidence/play.png	สายกินจุคนแรกมา ถาดลดลง
+C1	pass	index.html:364	คลื่นสายกินจุคืนที่ 3
+C2	pass	evidence/end-careless.png	เจ๊งคืนที่ 3 และเริ่มใหม่ได้
+C3	pass	index.html:141	ค่าเช่าและจำนวนกลุ่มเพิ่มทุกคืน

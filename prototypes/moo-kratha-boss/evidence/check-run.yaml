@@ -1,0 +1,99 @@
+# The one-shot's small check (check-run/1).
+# Written by one-shot-check.sh --record: the results are /prototype's reading of
+# evidence/self-check.tsv; never edited by hand.
+kind: check-run/1
+engine: web
+browser: "HeadlessChrome/159.0.0.0"
+time: "2026-12-24 19:20:29"
+checks:
+  - id: boots
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: shot
+    result: pass
+    evidence:
+      - "evidence/play.png"
+  - id: outlines
+    result: pass
+    evidence:
+      - "evidence/figures.png"
+  - id: brief-words
+    result: pass
+    evidence:
+      - "evidence/brief-words.tsv"
+  - id: emoji
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: nearest-game
+    result: pass
+    evidence:
+      - "evidence/nearest-game.txt"
+brief_checklist:
+  - id: L1
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "Look: ร้านริมทางกลางคืน พื้นหลังน้ำเงินเข้ม ไฟราวสีส้มอุ่น โต๊ะสแตนเลส เก้าอี้พลาสติกแดง ลูกค้าแต่ละแบบรูปร่างต่างกัน จุดเด่นคือเตาถ่านเรืองแสงและควันลอยจากกระทะทุกใบ every figure drawn, no emoji, no plain circles *(provisional)*"
+  - id: L2
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "View: 2.5D · Camera: มุมเฉียงจากด้านบน เลื่อนและซูมได้ *(provisional)*"
+  - id: F1
+    result: pass
+    evidence: "index.html:219"
+    item: "วางของบนตาราง มีภาพตัวอย่างและราคา *(guessed)*"
+  - id: F2
+    result: pass
+    evidence: "evidence/figures.png"
+    item: "ลูกค้า 4 แบบ: นักศึกษา ครอบครัว สายกินจุ สายรีวิว *(guessed)*"
+  - id: F3
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "ไลน์อาหารหมดได้และต้องเติม มีต้นทุนจริง *(guessed)*"
+  - id: F4
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "ตั้งราคาต่อหัวและจำกัดเวลานั่ง *(guessed)*"
+  - id: F5
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "จ้างพนักงานเติมของและเก็บโต๊ะ *(guessed)*"
+  - id: F6
+    result: pass
+    evidence: "evidence/busy-night5.png"
+    item: "ปลดล็อกกุ้ง ชีส และน้ำจิ้มสูตรเด็ดจากเป้าหมาย *(guessed)*"
+  - id: F7
+    result: pass
+    evidence: "evidence/summary.png"
+    item: "สรุปรายรับรายจ่ายและเซฟทุกคืน *(guessed)*"
+  - id: M1
+    result: pass
+    evidence: "index.html:839"
+    item: "เริ่มด้วยลานว่างกับเงินก้อนหนึ่ง วางโต๊ะเตาตัวแรก วางไลน์หมู แล้วกดเปิดร้าน."
+  - id: M2
+    result: pass
+    evidence: "evidence/play.png"
+    item: "ลูกค้าเดินเข้ามา ตักหมู ปิ้งจนควันขึ้น จ่ายเงิน."
+  - id: M3
+    result: pass
+    evidence: "evidence/play.png"
+    item: "สายกินจุคนแรกมา และถาดหมูเริ่มหมดให้เห็น *(guessed)*"
+  - id: C1
+    result: pass
+    evidence: "index.html:364"
+    item: "คืนที่ 3 คนแน่นและสายกินจุมาเป็นกลุ่ม จัดร้านไม่ดีจะขาดทุน."
+  - id: C2
+    result: pass
+    evidence: "evidence/end-careless.png"
+    item: "เงินหมดคือเจ๊งและเริ่มใหม่."
+  - id: C3
+    result: pass
+    evidence: "index.html:141"
+    item: "หลังจากนั้นค่าเช่าและจำนวนลูกค้าเพิ่มขึ้นทุกคืน *(provisional)*"
+measures:
+  - id: step-time
+    value: 2.900
+    unit: ms
+    by: browser
+    detail: "mean 0.013 ms, slowest 2.900 ms, 1432 steps"

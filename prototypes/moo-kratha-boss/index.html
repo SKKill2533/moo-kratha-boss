@@ -1,0 +1,994 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: การจัดร้านและคุมต้นทุนบุฟเฟ่ต์สนุกจนอยากเปิดร้านอีกคืนไหม -->
+<!-- Date: 2026-12-24 -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>เถ้าแก่หมูกระทะ</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script>
+'use strict';
+// The one-shot's starter: only what the checks read. Keep the fixed step, the clock hook,
+// window.game and the play and figures scenes. Everything else is the game's own: replace
+// what is marked "the game", and draw every figure in the brief's look, in 2D or with three.js.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+const W = 1280, H = 720;        // logical size; a pixel look lowers it and sets PIXEL
+const PIXEL = false;            // pixel looks: whole-number scale, no smoothing
+const FONT = '"Noto Sans Thai", "Leelawadee UI", Thonburi, Loma, Tahoma, sans-serif';
+const TITLE = 'เถ้าแก่หมูกระทะ';
+const CONTROLS = [
+  'เมาส์คลิก: วางของ เติมถาด เก็บโต๊ะ   คลิกขวา: ยกเลิก',
+  'ลากเมาส์ หรือ WASD: เลื่อนกล้อง   ล้อเมาส์: ซูม',
+  'Space: หยุด   1 2 3: ความเร็ว   M: ปิดเสียง',
+  'ใช้คีย์บอร์ดจัดร้าน: เลข 1-8 เลือกของ  ลูกศรเลื่อน  Enter วาง  O เปิดร้าน']; // shown on the title screen
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap'; // a headless shot or check: 3D draws cheap; players never see it
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function fit() { // fills the window at any size and pixel ratio
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = PIXEL ? Math.max(1, Math.floor(k)) : k;
+  const r = PIXEL ? 1 : s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  canvas.style.imageRendering = PIXEL ? 'pixelated' : 'auto';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = !PIXEL;
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center') {
+  ctx.fillStyle = c; ctx.font = `${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+
+// ---- Input: keys by position (event.code), OS key repeat ignored ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code); // true for one step after the key goes down
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', () => startAudio());
+addEventListener('blur', () => down.clear());
+
+// ---- Audio: started on first input, mute on M --------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted)); // the tweak panel (an add-on), when added, moved a value: the volume follows
+function tone(freq, dur, type = 'square', vol = 0.3) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+
+let scene, state;
+// ---- The game: data ---------------------------------------------------------------------
+const GX = 16, GY = 11, TW = 32, TH = 16;       // yard in cells, half a tile in pixels
+const KITCHEN = [[6, 0], [7, 0], [8, 0]], DOOR = [8, 10];
+const TAU = Math.PI * 2;
+const FOODS = {
+  pork:   { name: 'หมูสไลซ์', like: 3 },
+  veg:    { name: 'ผักสด', like: 1 },
+  rice:   { name: 'ข้าวผัดไข่', like: 0 },
+  shrimp: { name: 'กุ้งแม่น้ำ', like: 6 },
+  cheese: { name: 'ชีสยืด', like: 4 },
+};
+const ITEMS = {
+  table:  { name: 'โต๊ะเตา', w: 2, tip: 'นั่งได้ 4 คน' },
+  pork:   { name: 'ถาดหมู', w: 1, tip: 'ของหลักของร้าน' },
+  veg:    { name: 'ถาดผัก', w: 1, tip: 'ถูกและช่วยอิ่ม' },
+  lamp:   { name: 'เสาไฟ', w: 1, tip: 'ร้านสวย ลูกค้ายอมจ่ายเพิ่ม' },
+  rice:   { name: 'ข้าวผัด', w: 1, tip: 'ถูก อิ่มไว วางใกล้โต๊ะไว้ดักสายกินจุ' },
+  shrimp: { name: 'ถาดกุ้ง', w: 1, tip: 'แพง แต่ตั้งราคาได้สูงขึ้นมาก' },
+  sauce:  { name: 'น้ำจิ้ม', w: 1, tip: 'สูตรเด็ด ลูกค้าพอใจขึ้นทุกโต๊ะ' },
+  cheese: { name: 'ถาดชีส', w: 1, tip: 'ตั้งราคาได้สูงขึ้น' },
+};
+const ORDER = Object.keys(ITEMS);
+const KINDS = {
+  student:  { name: 'นักศึกษา', pref: { pork: 5, veg: 1.5, rice: 2, shrimp: 3, cheese: 3 }, pat: 1 },
+  family:   { name: 'ครอบครัว', pref: { pork: 4, veg: 3, rice: 2, shrimp: 2, cheese: 2 }, pat: 1.25 },
+  eater:    { name: 'สายกินจุ', pref: { pork: 7, veg: 1, rice: 2, shrimp: 7, cheese: 3 }, pat: 1.5 },
+  reviewer: { name: 'สายรีวิว', pref: { pork: 3, veg: 2, rice: 0.6, shrimp: 5, cheese: 5 }, pat: 0.8 },
+};
+const LIMITS = [0, 120, 90, 60]; // guest minutes; half a second each
+const GOALS = [
+  { text: 'รับลูกค้ารวม 10 คน', n: 10, get: s => s.totalHeads, un: 'rice' },
+  { text: 'กำไรคืนเดียว ฿1,500', n: 1500, get: s => s.bestProfit, un: 'shrimp' },
+  { text: 'รับลูกค้ารวม 60 คน', n: 60, get: s => s.totalHeads, un: 'sauce' },
+  { text: 'กำไรคืนเดียว ฿3,000', n: 3000, get: s => s.bestProfit, un: 'cheese' },
+  { text: 'ร้านได้ 4 ดาว', n: 4, get: s => s.stars, un: null },
+];
+const SAVE = 'moo-kratha-boss-v1';
+const baht = n => (n < 0 ? '-' : '') + '฿' + Math.abs(Math.round(n)).toLocaleString('en-US');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rent = () => tune.rent_base + tune.rent_grow * (state.night - 1);
+const wages = () => state.runners * tune.wage_runner + state.cleaners * tune.wage_cleaner;
+const heads = () => [0, 10, 18, 26, 34, 42, 50, 58][Math.min(7, state.night)];
+const nightPrize = () => 200 + 100 * state.night;
+const hasObj = k => state.objs.some(o => o.k === k);
+
+// ---- Yard: cells, walking fields ----------------------------------------------------------
+let blockV = 0, fieldV = -1, blocked = [], fields = {};
+const inYard = (x, y) => x >= 0 && y >= 0 && x < GX && y < GY;
+function footprint(o) {
+  const w = ITEMS[o.k].w, c = [];
+  for (let i = 0; i < w; i++) for (let j = 0; j < w; j++) c.push([o.x + i, o.y + j]);
+  return c;
+}
+function makeBlocked(objs) {
+  const b = new Array(GX * GY).fill(0);
+  KITCHEN.forEach(([x, y]) => { b[y * GX + x] = 1; });
+  objs.forEach(o => footprint(o).forEach(([x, y]) => { b[y * GX + x] = 1; }));
+  return b;
+}
+function flow(b, cells) { // distance to the free cells beside `cells` (or to a free cell itself)
+  const F = new Array(GX * GY).fill(Infinity), open = [];
+  const add = (x, y, d) => {
+    if (!inYard(x, y) || b[y * GX + x] || F[y * GX + x] <= d) return;
+    F[y * GX + x] = d; open.push([x, y]);
+  };
+  for (const [x, y] of cells) {
+    if (!b[y * GX + x]) add(x, y, 0);
+    else { add(x + 1, y, 0); add(x - 1, y, 0); add(x, y + 1, 0); add(x, y - 1, 0); }
+  }
+  for (let i = 0; i < open.length; i++) {
+    const [x, y] = open[i], d = F[y * GX + x];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      if (!dx && !dy) continue;
+      if (dx && dy && (!inYard(x + dx, y + dy) || b[y * GX + x + dx] || b[(y + dy) * GX + x])) continue;
+      add(x + dx, y + dy, d + (dx && dy ? 1.41 : 1));
+    }
+  }
+  return F;
+}
+function field(key) {
+  if (fieldV !== blockV) { blocked = makeBlocked(state.objs); fields = {}; fieldV = blockV; }
+  if (!fields[key]) {
+    const o = key === 'door' || key === 'kitchen' ? null : state.objs.find(q => q.id === key);
+    fields[key] = flow(blocked, key === 'door' ? [DOOR] : key === 'kitchen' ? KITCHEN : o ? footprint(o) : [DOOR]);
+  }
+  return fields[key];
+}
+function walk(p, key, dt) { // true on arrival
+  const F = field(key);
+  if (p.v !== blockV) { p.v = blockV; p.way = null; }
+  let left = p.spd * dt;
+  for (let n = 0; n < 6 && left > 0; n++) {
+    if (!p.way) {
+      const cx = clamp(Math.floor(p.x), 0, GX - 1), cy = clamp(Math.floor(p.y), 0, GY - 1), c = cy * GX + cx;
+      if (F[c] === 0) return true;
+      let best = blocked[c] ? Infinity : F[c], to = null;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const x = cx + dx, y = cy + dy;
+        if ((!dx && !dy) || !inYard(x, y)) continue;
+        if (dx && dy && !blocked[c] && (blocked[cy * GX + x] || blocked[y * GX + cx])) continue;
+        if (F[y * GX + x] < best) { best = F[y * GX + x]; to = [x + 0.5, y + 0.5]; }
+      }
+      if (!to) return true;
+      p.way = to;
+    }
+    left = go(p, p.way[0], p.way[1], left);
+    if (left > 0) p.way = null;
+  }
+  return false;
+}
+function go(p, x, y, dist) { // straight line; returns the distance left over (0 while on the way)
+  const dx = x - p.x, dy = y - p.y, d = Math.hypot(dx, dy);
+  if (Math.abs(dx - dy) > 0.02) p.face = dx - dy > 0 ? 1 : -1;
+  if (d > 0.01) p.moving = 2;
+  if (d <= dist) { p.x = x; p.y = y; return dist - d + 1e-9; }
+  p.x += dx / d * dist; p.y += dy / d * dist; return 0;
+}
+function canPlace(k, x, y, ignore) {
+  const o = { k, x, y }, cells = footprint(o), rest = state.objs.filter(q => q !== ignore);
+  const b = makeBlocked(rest);
+  for (const [cx, cy] of cells) {
+    if (!inYard(cx, cy) || b[cy * GX + cx]) return 'ตรงนี้ไม่ว่าง';
+    if (cy === DOOR[1] && (cx === 7 || cx === 8)) return 'อย่าบังทางเข้าร้าน';
+    if (state.phase === 'night' && state.people().some(p => Math.floor(p.x) === cx && Math.floor(p.y) === cy)) return 'มีคนยืนอยู่';
+  }
+  const all = [...rest, o], nb = makeBlocked(all), F = flow(nb, [DOOR]);
+  const reach = cs => cs.some(([cx, cy]) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, c]) =>
+    inYard(cx + a, cy + c) && F[(cy + c) * GX + cx + a] < Infinity));
+  if (!reach(KITCHEN) || !all.every(q => reach(footprint(q)))) return 'ทางเดินจะตัน';
+  return '';
+}
+
+// ---- Money, mood, goals -----------------------------------------------------------------
+function note(s, c = '#ffd98a') { state.notes.unshift({ s, c, t: 4.5 }); state.notes.length = Math.min(3, state.notes.length); }
+function pop(x, y, s, c) { state.pops.push({ x, y, s, c, t: 0 }); }
+function earn(n, what) { state.money += n; state.day.in[what] = (state.day.in[what] || 0) + n; }
+function spend(n, what) { state.money -= n; state.day.out[what] = (state.day.out[what] || 0) + n; }
+const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+function fair() {
+  return Math.round(tune.fair_price + (hasObj('shrimp') ? 60 : 0) + (hasObj('cheese') ? 35 : 0) + (hasObj('sauce') ? 25 : 0)
+    + Math.min(6, state.objs.filter(o => o.k === 'lamp').length) * 5 + (state.stars - 3) * 25);
+}
+const demand = () => clamp(1 + tune.demand_slope * (1 - state.price / fair()), 0.25, 1.5) * (0.7 + 0.1 * state.stars);
+const rate = (stars, w) => { state.stars = clamp(state.stars + (stars - state.stars) * w, 1, 5); };
+function checkGoals() {
+  const g = GOALS[state.goal];
+  if (!g || g.get(state) < g.n) return;
+  state.goal++;
+  chime();
+  if (g.un) { state.unlocked.push(g.un); state.fresh = g.un; note(`สำเร็จ! ปลดล็อก ${ITEMS[g.un].name}`, '#9df0b0'); }
+  else { earn(1000, 'โบนัส'); note('ร้าน 4 ดาว! รับโบนัส ฿1,000', '#9df0b0'); }
+}
+function chime() { tone(660, 0.15, 'triangle', 0.3); setTimeout(() => tone(880, 0.15, 'triangle', 0.3), 90); setTimeout(() => tone(1320, 0.3, 'triangle', 0.3), 180); }
+
+// ---- A new run, save and load -------------------------------------------------------------
+function freshDay() { return { in: {}, out: {}, heads: 0, left: 0, stormed: 0, empty: 0, kinds: {} }; }
+function person(kind, look, x, y, spd) { return { kind, look, x, y, spd, face: 1, moving: 0, way: null, v: -1, bob: rng() * 9 }; }
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, score: 0, gained: '', night: 1, phase: 'prep', clock: 0, speed: 1, paused: false,
+    money: tune.start_money, shown: tune.start_money, stars: 3, price: 199, limit: 0,
+    runners: 0, cleaners: 0, objs: [], nid: 1, unlocked: ['table', 'pork', 'veg', 'lamp'], goal: 0, fresh: '',
+    totalHeads: 0, bestProfit: 0, day: freshDay(), groups: [], workers: [], coming: [], jobs: [],
+    notes: [], pops: [], tool: '', held: null, cur: [7, 5], kb: false, seen: {}, banner: null, summary: null, prized: false,
+  };
+  Object.defineProperty(state, 'people', { value: () => [...state.groups.flatMap(g => g.m), ...state.workers], enumerable: false });
+  state.workers = [worker('owner')];
+  smoke.length = 0; blockV++; cam.x = 40; cam.y = 216; cam.z = 1.22;
+}
+function worker(kind) {
+  const w = person(kind, 0, 7.5, 1.5, kind === 'owner' ? tune.owner_speed : tune.staff_speed);
+  return Object.assign(w, { st: 'idle', job: null, t: 0, carry: '' });
+}
+function save() {
+  try {
+    const s = state;
+    localStorage.setItem(SAVE, JSON.stringify({ night: s.night, money: s.money, stars: s.stars, price: s.price, limit: s.limit,
+      runners: s.runners, cleaners: s.cleaners, unlocked: s.unlocked, goal: s.goal, totalHeads: s.totalHeads, bestProfit: s.bestProfit, seen: s.seen,
+      seed, nid: s.nid, objs: s.objs.map(o => ({ id: o.id, k: o.k, x: o.x, y: o.y, n: o.n })) }));
+  } catch (e) { /* storage is off: the run still plays */ }
+}
+function loadSave() { try { return JSON.parse(localStorage.getItem(SAVE)); } catch (e) { return null; } }
+function wipe() { try { localStorage.removeItem(SAVE); } catch (e) { /* storage is off */ } }
+function resume(d) {
+  reset(); const { seed: s, objs, ...rest } = d;
+  Object.assign(state, rest); seed = s; state.shown = state.money;
+  state.objs = objs.map(o => newObj(o.k, o.x, o.y, o)); blockV++;
+}
+function newObj(k, x, y, more) {
+  return Object.assign({ id: state.nid++, k, x, y, n: FOODS[k] ? tune.tray_size : 0, q: [], hold: 0, dirty: false, gid: 0, drop: 0 }, more);
+}
+
+// ---- Placing --------------------------------------------------------------------------------
+const priceOf = k => tune['price_' + k];
+function ghostCell(k) {
+  const w = ITEMS[k].w;
+  if (state.kb) return [clamp(state.cur[0], 0, GX - w), clamp(state.cur[1], 0, GY - w)];
+  const [x, y] = toCell(mouse.x, mouse.y);
+  return w === 2 ? [Math.floor(x - 0.5), Math.floor(y - 0.5)] : [Math.floor(x), Math.floor(y)];
+}
+function place() {
+  const k = state.tool || (state.held && state.held.k); if (!k) return;
+  const [x, y] = ghostCell(k), why = canPlace(k, x, y, state.held);
+  if (why) { note(why, '#ff9a8a'); tone(140, 0.12); return; }
+  if (state.held) { state.held.x = x; state.held.y = y; state.held.drop = 0.25; state.held = null; }
+  else {
+    if (state.money < priceOf(k)) { note('เงินไม่พอ', '#ff9a8a'); tone(140, 0.12); return; }
+    spend(priceOf(k), 'ซื้อของเข้าร้าน');
+    const o = newObj(k, x, y); o.drop = 0.25; state.objs.push(o);
+    pop(x + 0.5, y + 0.5, '-' + baht(priceOf(k)), '#ff9a8a');
+    if (state.fresh === k) state.fresh = '';
+    if (state.money < priceOf(k)) state.tool = '';
+  }
+  blockV++; tone(220, 0.08, 'triangle', 0.5); tone(440, 0.06, 'square', 0.12);
+}
+// an empty tray sells for less: its missing plates come off the price
+const sellPrice = o => Math.max(0, Math.round(priceOf(o.k) * tune.sell_back - (FOODS[o.k] ? (tune.tray_size - o.n) * tune['cost_' + o.k] : 0)));
+function sellHeld() {
+  const o = state.held; if (!o) return;
+  const back = sellPrice(o);
+  state.objs = state.objs.filter(q => q !== o); state.held = null; earn(back, 'ขายของคืน'); blockV++;
+  note(`ขาย${ITEMS[o.k].name}ได้คืน ${baht(back)}`); tone(520, 0.1, 'triangle');
+}
+
+// ---- A night ----------------------------------------------------------------------------------
+function openShop() {
+  if (!hasObj('table')) return note('ต้องมีโต๊ะเตาอย่างน้อย 1 ตัว', '#ff9a8a');
+  if (!hasObj('pork')) return note('ต้องมีถาดหมูก่อนเปิดร้าน', '#ff9a8a');
+  const s = state; s.tool = ''; s.held = null; s.phase = 'night'; s.clock = 0; s.jobs = []; s.groups = []; s.prized = false;
+  s.workers = [worker('owner')];
+  for (let i = 0; i < s.runners; i++) s.workers.push(worker('runner'));
+  for (let i = 0; i < s.cleaners; i++) s.workers.push(worker('cleaner'));
+  s.workers.forEach((w, i) => { w.x = 5.5 + i * 0.7; w.y = 1.5; });
+  const T = tune.night_seconds, n = Math.max(3, Math.round((tune.groups_base + tune.groups_grow * (s.night - 1)) * demand()));
+  s.coming = [];
+  for (let i = 0; i < n; i++) s.coming.push({ at: T * (0.03 + 0.85 * (rng() + rng()) / 2), kind: pickKind() });
+  if (s.night === 1) { s.coming[0] = { at: 1, kind: 'student' }; s.coming[1] = { at: 16, kind: 'eater' }; }
+  if (s.night >= tune.wave_night) {
+    const waves = s.night >= tune.wave_night + 2 ? [0.32, 0.62] : [0.38];
+    waves.forEach(w => { for (let i = 0; i < tune.wave_groups; i++) s.coming.push({ at: T * w + i * 1.5, kind: 'eater', wave: i === 0, size: 3 }); });
+  }
+  s.coming.sort((a, b) => a.at - b.at);
+  s.banner = { s: `คืนที่ ${s.night} เปิดร้านแล้ว!`, t: 2.4 }; chime();
+}
+function pickKind() {
+  const w = { student: 45, family: 28, eater: (10 + 2 * state.night) * (state.limit ? 1 : 1.4) * clamp(fair() / state.price, 0.7, 1.6), reviewer: 9 };
+  let r = rng() * sum(w);
+  for (const k in w) { r -= w[k]; if (r <= 0) return k; }
+  return 'student';
+}
+let gid = 1;
+function arrive(c) {
+  const k = c.kind, size = c.size || { student: 2 + Math.floor(rng() * 3), family: 3 + Math.floor(rng() * 2), eater: 1 + Math.floor(rng() * 2), reviewer: 1 + Math.floor(rng() * 2) }[k];
+  const side = rng() < 0.5 ? -4 : GX + 4, ratio = state.price / fair();
+  const g = { id: gid++, kind: k, st: 'queue', wait: 0, pat: tune.patience * KINDS[k].pat, mood: clamp(72 + (1 - ratio) * 60, 20, 90), sat: 0, cost: 0, hungry: 0, ate: 0, table: 0, over: false, m: [] };
+  for (let i = 0; i < size; i++) {
+    const p = person(k, i, side + i * 0.5, 12.6 + (i % 2) * 0.5, tune.walk_speed * (0.92 + rng() * 0.16));
+    Object.assign(p, { id: g.id * 10 + i, st: 'line', app: tune['appetite_' + k] * (k === 'family' && i > 1 ? 0.6 : 1), food: '', t: 0, tray: 0, seat: i });
+    g.m.push(p);
+  }
+  state.groups.push(g);
+  if (c.wave) { state.banner = { s: 'แก๊งสายกินจุบุก!', t: 3, c: '#ff8a5c' }; tone(110, 0.5, 'sawtooth', 0.4); }
+  if (k === 'eater' && !state.seen.eater) { state.seen.eater = 1; note('สายกินจุมาแล้ว! จ่ายเท่าคนอื่นแต่กินไม่หยุด', '#ff8a5c'); }
+}
+const seatPos = (o, i) => [[o.x + 0.28, o.y + 1.0], [o.x + 1.72, o.y + 1.0], [o.x + 1.0, o.y + 0.28], [o.x + 1.0, o.y + 1.72]][i];
+const obj = id => state.objs.find(o => o.id === id);
+function chooseTray(g, m) {
+  const tb = obj(g.table); let r = 0; const list = [];
+  for (const o of state.objs) {
+    if (!FOODS[o.k]) continue;
+    const F = field(o.id), d = Math.min(...footprint(tb).map(([x, y]) => Math.min(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([a, b]) => inYard(x + a, y + b) ? F[(y + b) * GX + x + a] : Infinity))));
+    if (d === Infinity) continue;
+    const w = KINDS[g.kind].pref[o.k] / (1 + d * tune.near_pull) * (o.n > 0 ? 1 : 0.05) / (1 + o.q.length * 0.25);
+    list.push([o, w]); r += w;
+  }
+  r *= rng();
+  for (const [o, w] of list) { r -= w; if (r <= 0) return o; }
+  return list.length ? list[0][0] : null;
+}
+function unqueue(m) { const o = obj(m.tray); if (o) o.q = o.q.filter(i => i !== m.id); m.tray = 0; }
+function updMember(g, m, dt) {
+  const s = state;
+  if (m.st === 'line') { // walk to a place in the queue
+    const i = s.groups.filter(q => q.st === 'queue').indexOf(g);
+    go(m, 9.4 + (i % 8) * 1.25 + (m.seat % 2) * 0.45, 11.7 + (m.seat > 1 ? 0.55 : 0) + Math.floor(i / 8) * 1.2, m.spd * dt) || 0;
+  } else if (m.st === 'enter') { if (go(m, DOOR[0] + 0.5, DOOR[1] + 0.5, m.spd * dt) > 0) { m.st = 'toseat'; m.way = null; }
+  } else if (m.st === 'toseat') { if (walk(m, g.table, dt)) m.st = 'hop';
+  } else if (m.st === 'hop') {
+    const [x, y] = seatPos(obj(g.table), m.seat);
+    if (go(m, x, y, m.spd * dt) > 0) { m.st = m.food ? 'eat' : 'think'; m.moving = 0; m.t = m.food ? tune.eat_time / (g.kind === 'eater' ? tune.eater_speed : 1) : 0.3 + rng() * 0.5; m.face = [1, -1, -1, 1][m.seat]; if (m.food) tone(180 + rng() * 60, 0.05, 'sawtooth', 0.05); }
+  } else if (m.st === 'think') {
+    if ((m.t -= dt) > 0) return;
+    if (m.app <= 0 || g.over) { m.st = 'done'; return; }
+    const o = chooseTray(g, m);
+    if (o) { m.tray = o.id; m.st = 'totray'; m.way = null; } else { g.hungry += 1; m.t = 1; }
+  } else if (m.st === 'totray') {
+    const o = obj(m.tray); if (!o || g.over) { m.st = 'toseat'; m.tray = 0; return; }
+    if (walk(m, o.id, dt)) { o.q.push(m.id); m.st = 'attray'; m.t = 0; }
+  } else if (m.st === 'attray') {
+    const o = obj(m.tray); m.t += dt;
+    if (!o || g.over) { unqueue(m); m.st = 'toseat'; m.way = null; return; }
+    if (o.n <= 0) {
+      g.hungry += dt / g.m.length; g.mood -= 1.6 * dt / g.m.length;
+      if (m.t > 4 && s.objs.some(q => FOODS[q.k] && q.n > 0)) { unqueue(m); const q = chooseTray(g, m); if (q) { m.tray = q.id; m.st = 'totray'; } else { m.tray = 0; m.st = 'toseat'; } m.way = null; g.mood -= 2; }
+      return;
+    }
+    if (o.q[0] === m.id && o.hold <= 0) {
+      o.n--; o.hold = tune.serve_time; m.food = o.k; unqueue(m); m.st = 'toseat'; m.way = null;
+      g.cost += tune['cost_' + m.food]; g.hungry = Math.max(0, g.hungry - 3);
+    }
+  } else if (m.st === 'eat') {
+    if (rng() < dt * 5) puff(m, obj(g.table));
+    if ((m.t -= dt) > 0) return;
+    m.app -= m.food === 'rice' ? tune.rice_fill : m.food === 'cheese' ? 1.4 : 1; g.sat += FOODS[m.food].like / g.m.length; g.ate++;
+    m.food = ''; m.st = 'think'; m.t = 0.2 + rng() * 0.4;
+  } else if (m.st === 'exit') { if (walk(m, 'door', dt)) m.st = 'away';
+  } else if (m.st === 'away') { if (go(m, g.id % 2 ? -5 : GX + 5, 12.8, m.spd * 1.2 * dt) > 0) m.st = 'gone'; }
+}
+function leave(g, angry) {
+  if (g.st === 'leaving') return;
+  if (g.table) { const o = obj(g.table); o.gid = 0; o.dirty = true; }
+  g.m.forEach(m => { unqueue(m); m.food = ''; m.st = g.st === 'queue' ? 'away' : 'exit'; m.way = null; });
+  g.st = 'leaving'; g.angry = angry;
+}
+function pay(g) {
+  const s = state, n = g.m.length, o = obj(g.table), left = Math.max(...g.m.map(m => m.app));
+  if (g.over && left > 1) g.mood -= Math.min(12, left * 2);
+  g.mood = clamp(g.mood + Math.min(20, g.sat * 1.1) + (hasObj('sauce') ? 10 : 0), 0, 100);
+  earn(s.price * n, 'ค่าบุฟเฟ่ต์'); s.day.heads += n; s.totalHeads += n;
+  const k = s.day.kinds[g.kind] = s.day.kinds[g.kind] || { heads: 0, in: 0, cost: 0 };
+  k.heads += n; k.in += s.price * n; k.cost += g.cost;
+  const net = s.price * n - g.cost;
+  pop(o.x + 1, o.y + 0.6, (net >= 0 ? '+' : '') + baht(s.price * n), net >= 0 ? '#ffe27a' : '#ff8a5c');
+  if (net < 0) pop(o.x + 1, o.y + 1.3, `กินไป ${baht(g.cost)}!`, '#ff8a5c');
+  rate(1 + g.mood / 20, g.kind === 'reviewer' ? 0.22 : 0.035 * n);
+  if (g.kind === 'reviewer') note(`สายรีวิวให้ ${(clamp(1 + g.mood / 20, 1, 5)).toFixed(1)} ดาว`, '#ffd98a');
+  tone(988, 0.08, 'square', 0.15); setTimeout(() => tone(1319, 0.16, 'square', 0.15), 70);
+  leave(g, false);
+  if (!s.prized && s.day.heads >= heads()) { s.prized = true; earn(nightPrize(), 'โบนัส'); note(`เป้าคืนนี้สำเร็จ! +${baht(nightPrize())}`, '#9df0b0'); chime(); }
+}
+function updGroup(g, dt) {
+  const s = state;
+  if (g.st === 'queue') {
+    g.wait += dt;
+    if (s.clock >= tune.night_seconds) leave(g, false);
+    else if (g.wait > g.pat) { s.day.left += g.m.length; rate(1, 0.05); leave(g, true); tone(200, 0.2, 'sawtooth', 0.12); }
+  } else if (g.st === 'seated') {
+    if (g.m.some(m => m.st !== 'enter' && m.st !== 'toseat')) g.sit = (g.sit || 0) + dt;
+    if ((s.limit && g.sit * 2 > s.limit) || s.clock > tune.night_seconds + 25) g.over = true;
+    if (g.hungry > tune.hungry_wait) { // no food: they walk out without paying
+      s.day.stormed += g.m.length; const o = obj(g.table); pop(o.x + 1, o.y + 1, 'ไม่มีของกิน ไม่จ่าย!', '#ff6b5c');
+      rate(1, g.kind === 'reviewer' ? 0.3 : 0.1); leave(g, true); tone(130, 0.4, 'sawtooth', 0.3);
+    } else if (g.m.every(m => m.st === 'done')) pay(g);
+  }
+  g.m.forEach(m => updMember(g, m, dt));
+  if (g.st === 'leaving' && g.m.every(m => m.st === 'gone')) g.gone = true;
+}
+function needJob(o) { return o.k === 'table' ? o.dirty : FOODS[o.k] && o.n < tune.tray_size; }
+const claimed = o => state.jobs.includes(o.id) || state.workers.some(w => w.job === o.id);
+function updWorker(w, dt) {
+  const s = state;
+  if (w.st === 'idle') {
+    let o = null;
+    if (w.kind === 'owner') { while (s.jobs.length && !o) { o = obj(s.jobs.shift()); if (o && !needJob(o)) o = null; } }
+    else if (w.kind === 'runner') o = s.objs.filter(q => FOODS[q.k] && q.n < tune.tray_size * 0.5 && !claimed(q)).sort((a, b) => a.n - b.n)[0];
+    else o = s.objs.find(q => q.k === 'table' && q.dirty && !claimed(q));
+    if (o && FOODS[o.k] && s.money < tune['cost_' + o.k]) { if (w.kind === 'owner') note('เงินไม่พอซื้อของมาเติม', '#ff9a8a'); return; }
+    if (o) { w.job = o.id; w.st = o.k === 'table' ? 'go' : 'fetch'; w.way = null; }
+    return;
+  }
+  const o = obj(w.job); if (!o) { w.st = 'idle'; w.job = null; w.carry = ''; return; }
+  if (w.st === 'fetch') { if (walk(w, 'kitchen', dt)) { w.st = 'load'; w.t = tune.load_time; }
+  } else if (w.st === 'load') { if ((w.t -= dt) <= 0) { w.st = 'go'; w.carry = o.k; w.way = null; }
+  } else if (w.st === 'go') { if (walk(w, o.id, dt)) { w.st = 'work'; w.t = o.k === 'table' ? tune.clean_time : 0.5; }
+  } else if (w.st === 'work' && (w.t -= dt) <= 0) {
+    if (o.k === 'table') { o.dirty = false; tone(700, 0.08, 'triangle', 0.2); }
+    else {
+      const c = tune['cost_' + o.k], n = Math.min(tune.tray_size - o.n, Math.floor(Math.max(0, s.money) / c));
+      if (n > 0) { o.n += n; spend(n * c, 'ค่าวัตถุดิบ'); pop(o.x + 0.5, o.y + 0.5, '-' + baht(n * c), '#ff9a8a'); tone(320, 0.08, 'triangle', 0.25); }
+    }
+    w.st = 'idle'; w.job = null; w.carry = '';
+  }
+}
+function simulate(dt) {
+  const s = state; s.clock += dt;
+  while (s.coming.length && s.coming[0].at <= s.clock) arrive(s.coming.shift());
+  const q = s.groups.find(g => g.st === 'queue' && g.m.every(m => Math.abs(m.x - 9) < 14));
+  if (q && s.clock < tune.night_seconds) {
+    const F = field('door'), free = s.objs.filter(o => o.k === 'table' && !o.gid && !o.dirty)
+      .sort((a, b) => a.y === b.y ? a.id - b.id : b.y - a.y)[0];
+    if (free && F) { q.st = 'seated'; q.table = free.id; free.gid = q.id; q.mood -= q.wait * 0.4; q.m.forEach(m => { m.st = 'enter'; }); }
+  }
+  s.objs.forEach(o => { if (o.hold > 0) o.hold -= dt; if (FOODS[o.k] && o.n <= 0) s.day.empty += dt; });
+  s.groups.forEach(g => updGroup(g, dt)); s.workers.forEach(w => updWorker(w, dt));
+  s.groups = s.groups.filter(g => !g.gone);
+  if (!s.seen.refill && s.objs.some(o => o.k === 'pork' && o.n <= tune.tray_size * 0.5)) { s.seen.refill = 1; note('หมูใกล้หมด! คลิกที่ถาดเพื่อเติม'); }
+  if (!s.seen.clean && s.objs.some(o => o.dirty)) { s.seen.clean = 1; note('โต๊ะสกปรก! คลิกโต๊ะเพื่อเก็บ แล้วรับลูกค้าใหม่'); }
+  if (s.clock >= tune.night_seconds && !s.coming.length && s.groups.every(g => g.st === 'leaving')) endNight();
+}
+function advice() {
+  const d = state.day, e = d.kinds.eater;
+  if (d.stormed) return 'ลูกค้าหนีเพราะไม่มีของกิน: เติมถาดให้ไวขึ้น เพิ่มถาด หรือจ้างคนเติมของ';
+  if (e && e.cost > e.in * 0.85) return 'สายกินจุกินทุนเกือบหมด: จำกัดเวลานั่ง หรือวางของถูกไว้ใกล้โต๊ะ';
+  if (d.left > 4) return 'คิวยาวจนคนถอดใจ: เพิ่มโต๊ะ เก็บโต๊ะให้ไว หรือจำกัดเวลานั่ง';
+  if (d.empty > 25) return 'ถาดว่างนานเกินไป: วางถาดใกล้ครัว หรือจ้างคนเติมของ';
+  if (state.price < fair() - 15) return `ลูกค้ายอมจ่ายได้ถึงราว ${baht(fair())}: ลองขึ้นราคา`;
+  return 'ร้านไปได้สวย: ขยายโต๊ะรับคนที่จะมากขึ้นคืนหน้า';
+}
+function endNight() {
+  const s = state, d = s.day;
+  spend(rent(), 'ค่าเช่าที่'); if (wages()) spend(wages(), 'ค่าแรง');
+  const work = sum(d.in) - (d.in['ขายของคืน'] || 0) - (d.in['โบนัส'] || 0) - (sum(d.out) - (d.out['ซื้อของเข้าร้าน'] || 0));
+  s.bestProfit = Math.max(s.bestProfit, work); s.summary = { profit: work, tip: advice(), night: s.night };
+  s.groups = []; s.jobs = []; s.workers = [worker('owner')]; s.objs.forEach(o => { o.gid = 0; o.dirty = false; o.q = []; o.hold = 0; });
+  s.score = Math.round(s.money); s.phase = 'prep'; s.speed = 1; s.paused = false;
+  checkGoals(); scene = 'summary'; tone(440, 0.3, 'triangle', 0.3);
+}
+function nextNight() {
+  const s = state;
+  if (s.money >= tune.goal_money) { s.gained = 'เถ้าแก่ตัวจริง!'; wipe(); scene = 'results'; chime(); return; }
+  if (s.money < 0) { s.gained = 'เจ๊งแล้ว... เงินหมดร้าน'; wipe(); scene = 'over'; return; }
+  if (s.night >= tune.nights) { s.gained = 'ครบทุกคืนแล้ว แต่เงินไม่ถึงเป้า'; wipe(); scene = 'over'; return; }
+  s.night++; s.day = freshDay(); s.summary = null; s.pops = []; scene = 'play'; save();
+}
+
+// ---- Camera, mouse ------------------------------------------------------------------------------
+const cam = { x: 40, y: 216, z: 1.22 }, mouse = { x: -99, y: -99, down: false, drag: false, sx: 0, sy: 0 };
+let clicks = [], buttons = [];
+const isoX = (x, y) => (x - y) * TW, isoY = (x, y) => (x + y) * TH;
+const VX = 560, VY = 396; // the yard's middle on screen, clear of the side panel
+const scr = (x, y) => [(isoX(x, y) - cam.x) * cam.z + VX, (isoY(x, y) - cam.y) * cam.z + VY];
+function toCell(sx, sy) {
+  const a = ((sx - VX) / cam.z + cam.x) / TW, b = ((sy - VY) / cam.z + cam.y) / TH;
+  return [(a + b) / 2, (b - a) / 2];
+}
+function point(e) { const r = canvas.getBoundingClientRect(); mouse.x = (e.clientX - r.left) * W / r.width; mouse.y = (e.clientY - r.top) * H / r.height; }
+canvas.addEventListener('pointerdown', e => { point(e); if (state) state.kb = false; if (e.button) { clicks.push({ right: true }); return; } mouse.down = true; mouse.drag = false; mouse.sx = mouse.x; mouse.sy = mouse.y; });
+addEventListener('pointermove', e => {
+  const ox = mouse.x, oy = mouse.y; point(e);
+  if (state && Math.hypot(ox - mouse.x, oy - mouse.y) > 0.5) state.kb = false;
+  if (mouse.down && Math.hypot(mouse.x - mouse.sx, mouse.y - mouse.sy) > 8) mouse.drag = true;
+  if (mouse.drag && mouse.down) { cam.x -= (mouse.x - ox) / cam.z; cam.y -= (mouse.y - oy) / cam.z; }
+});
+addEventListener('pointerup', () => { if (mouse.down && !mouse.drag) clicks.push({ x: mouse.x, y: mouse.y }); mouse.down = false; mouse.drag = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('wheel', e => { e.preventDefault(); cam.z = clamp(cam.z * (e.deltaY < 0 ? 1.1 : 0.91), 0.8, 2.6); }, { passive: false });
+function under(x, y) { // the thing under the pointer: its cell, or the cell its raised top covers
+  for (const up of [10, 0, 22]) {
+    const [cx, cy] = toCell(x, y + up * cam.z), a = Math.floor(cx), b = Math.floor(cy);
+    const o = state.objs.find(q => footprint(q).some(([i, j]) => i === a && j === b)); if (o) return o;
+  }
+  return null;
+}
+function uiClick() { // runs the buttons drawn last; returns the clicks left for the yard
+  const out = [];
+  if (clicks.length) scenes[scene].draw(); // the buttons as they are now, not as last painted
+  for (const c of clicks) {
+    const b = !c.right && [...buttons].reverse().find(q => c.x >= q.x && c.x <= q.x + q.w && c.y >= q.y && c.y <= q.y + q.h);
+    if (b) { if (b.fn) { b.fn(); tone(600, 0.04, 'square', 0.08); } } else out.push(c);
+  }
+  clicks = []; return out;
+}
+
+// ---- Drawing helpers --------------------------------------------------------------------------------
+const INK = '#1a1326';
+function el(x, y, rx, ry, c, o) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU); ctx.fillStyle = c; ctx.fill(); if (o) { ctx.strokeStyle = o; ctx.stroke(); } }
+function poly(pts, c, o) { ctx.beginPath(); for (let i = 0; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]); ctx.closePath(); ctx.fillStyle = c; ctx.fill(); if (o) { ctx.strokeStyle = o; ctx.stroke(); } }
+function rr(x, y, w, h, r, c, o) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); if (c) { ctx.fillStyle = c; ctx.fill(); } if (o) { ctx.strokeStyle = o; ctx.stroke(); } }
+function ln(c, w, ...p) { ctx.beginPath(); for (let i = 0; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.lineWidth = 1; }
+function star(x, y, r, c) { const p = []; for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * 0.45 : r; p.push(x + Math.cos(a) * q, y + Math.sin(a) * q); } poly(p, c); }
+function bold(s, x, y, size, c, align = 'center') { ctx.fillStyle = c; ctx.font = `bold ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y); }
+const glowImg = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, 'rgba(255,190,110,1)'); r.addColorStop(0.35, 'rgba(255,150,70,.45)'); r.addColorStop(1, 'rgba(255,120,40,0)'); g.fillStyle = r; g.fillRect(0, 0, 128, 128); return c; })();
+const dark = document.createElement('canvas'); dark.width = W / 2; dark.height = H / 2; const dctx = dark.getContext('2d');
+let lights = [];
+const smoke = [];
+let visT = 0;
+function puff(m, o) { smoke.push({ x: (o.x + 1) + (Math.random() - 0.5) * 0.5, y: o.y + 1, z: 24, r: 3 + Math.random() * 3, t: 0, w: Math.random() * 9 }); }
+
+// one plate, one heap: a food drawn at 0,0
+function food(k, s = 1) {
+  ctx.save(); ctx.scale(s, s);
+  if (k === 'pork') { for (const [x, y] of [[-4, 1], [3, 1], [0, -2]]) { poly([x - 5, y, x - 2, y - 3, x + 4, y - 2, x + 5, y + 1, x, y + 3], '#f0857f', '#a8423f'); ln('#ffd9d0', 1.2, x - 3, y - 0.5, x + 3, y); } }
+  if (k === 'veg') { for (const [x, y, c] of [[-4, 0, '#4fae4a'], [4, 0, '#3c8f3f'], [0, -3, '#7ccc55']]) poly([x - 5, y + 2, x - 4, y - 3, x - 1, y - 2, x + 1, y - 5, x + 3, y - 2, x + 5, y + 1, x, y + 3], c, '#1f5a2c'); ln('#ff9a3c', 2, -1, 1, 4, 2); }
+  if (k === 'rice') { poly([-8, 2, -5, -4, 0, -6, 5, -4, 8, 2], '#e9c46a', '#94692a'); for (const [x, y] of [[-3, -2], [2, -3], [4, 0], [-5, 1], [0, 0]]) ln(x % 2 ? '#fff3c4' : '#d9763a', 1.6, x, y, x + 1.6, y); }
+  if (k === 'shrimp') { for (const x of [-4, 4]) { ctx.beginPath(); ctx.arc(x, 0, 4, 0.6, 4.9); ctx.strokeStyle = '#ff7a45'; ctx.lineWidth = 3.4; ctx.stroke(); ctx.lineWidth = 1; ln('#ffd0b0', 1, x - 3, -1, x - 1, 2); ln('#c8431f', 1.4, x + 2, 3, x + 5, 5); ln('#c8431f', 1, x + 1, -4, x + 5, -7); } }
+  if (k === 'cheese') { poly([-8, 1, 5, -6, 8, -1, 8, 3, -8, 5], '#ffd23f', '#a8761a'); poly([-8, 1, 5, -6, 8, -1], '#ffe78a'); el(1, 2, 1.8, 1.3, '#d99a1f'); el(-4, 3, 1.1, 0.9, '#d99a1f'); }
+  if (k === 'sauce') { poly([-7, -2, 7, -2, 5, 4, -5, 4], '#f4efe6', '#7b6a5c'); el(0, -2, 7, 3, '#c22f20', '#7b1a12'); for (const [x, y] of [[-3, -2], [2, -3], [3, -1]]) ln('#ffd77a', 1.4, x, y, x + 1, y); }
+  ctx.restore();
+}
+// every figure: feet at 0,0, about 40 tall; kind and look give each its own outline
+function figure(kind, look, o = {}) {
+  const w = o.walk ? Math.sin(o.t * 11) : 0, sit = o.sit, bob = o.walk ? Math.abs(w) * 1.6 : Math.sin(o.t * 2.4) * 0.5;
+  const skin = ['#e8b48a', '#d89b6c', '#f0c49c', '#c98a5e'][look % 4], hair = '#2b1c22';
+  ctx.save(); ctx.scale((o.face || 1), 1); ctx.lineWidth = 1;
+  const legs = (c, sp, len, wd = 4) => { if (sit) return; ln(c, wd, -sp, -len, -sp + w * 4, -1); ln(c, wd, sp, -len, sp - w * 4, -1); ln('#30242c', wd, -sp + w * 4, -1, -sp + w * 4 + 2, -1); ln('#30242c', wd, sp - w * 4, -1, sp - w * 4 + 2, -1); };
+  const face = (x, y) => { el(x + 2, y, 0.9, 1.2, INK); el(x + 5, y, 0.9, 1.2, INK); if (o.mad) { ln('#a01818', 1.4, x + 0.5, y - 3, x + 3, y - 2); ln('#a01818', 1.4, x + 6.5, y - 3, x + 4, y - 2); } ln('#8a3b2e', 1, x + 2.4, y + 3.4, x + 4.8, y + (o.mad ? 2.8 : 3.4)); };
+  if (!sit) el(0, 0, kind === 'eater' ? 15 : 9, kind === 'eater' ? 6 : 4, 'rgba(0,0,0,.35)');
+  ctx.translate(0, (sit ? 7 : 0) - bob);
+  if (kind === 'student') {
+    legs('#27325c', 3, 13); rr(-12, -29, 9, 15, 3, '#e0503c', INK);                 // backpack
+    poly([-6, -13, -7, -28, 6, -28, 6, -13], '#f7f5ee', INK); ln('#27325c', 2, 1, -27, 2, -19);
+    ln(skin, 3, 5, -25, 10, -18 + w); el(0, -35, 6.5, 7, skin, INK);
+    if (look % 2) { poly([-8, -30, -8, -41, 0, -44, 7, -40, 5, -37, -3, -37, -4, -30], hair); ln(hair, 4, -7, -38, -13, -31); } else poly([-7, -34, -8, -42, -3, -40, 0, -46, 3, -41, 8, -43, 6, -37, -2, -38], hair);
+    face(0, -35);
+  } else if (kind === 'family' && look === 0) { // dad: broad, polo, sun hat
+    legs('#6b5a46', 4, 13, 5); poly([-9, -12, -11, -30, 10, -30, 9, -12], '#3f8f8a', INK); ln('#f2e7c8', 1.5, -10, -22, 9, -22);
+    ln(skin, 4, 9, -27, 13, -18 + w); el(0, -38, 7, 7, skin, INK); el(0, -43, 14, 3.6, '#d9b46a', INK); poly([-7, -43, -5, -50, 5, -50, 7, -43], '#e8c67c', INK); face(0, -37);
+  } else if (kind === 'family' && look === 1) { // mum: long skirt, bun
+    poly([-5, -26, -11, -1, 11, -1, 5, -26], '#a94f8c', INK); ln('#e59ac8', 1.5, -8, -8, 8, -8); poly([-6, -20, -6, -31, 6, -31, 6, -20], '#ffd3e6', INK);
+    ln(skin, 3, 5, -28, 10, -20 + w); el(0, -38, 6.5, 7, skin, INK); poly([-7, -33, -8, -43, 0, -46, 7, -41, 4, -40, -4, -39], hair); el(-6, -47, 5, 4.6, hair); face(0, -37);
+  } else if (kind === 'family') { // child: small, big head, balloon
+    legs('#4a66b8', 2.5, 8, 3.5); rr(-5, -18, 10, 11, 4, look === 2 ? '#ffb627' : '#7bc96f', INK); el(0, -24, 7, 7, skin, INK); poly([-7, -24, -7, -31, 0, -33, 7, -30, 3, -28], hair); face(0, -23);
+    ln('#e8e0d0', 0.8, 5, -13, 11, -40); el(11, -47, 6, 7.5, look === 2 ? '#ff5a5a' : '#57b8ff', INK); poly([9, -39, 13, -39, 11, -42], look === 2 ? '#ff5a5a' : '#57b8ff');
+  } else if (kind === 'eater') { // huge round body, bib, headband, chopsticks
+    legs('#4b3b6b', 7, 10, 7); el(0, -21, 17, 15, '#f28c28', INK); poly([-7, -33, 9, -33, 8, -18, 1, -15, -6, -18], '#fff6e6', INK); ctx.save(); ctx.translate(1, -24); food('pork', 0.55); ctx.restore();
+    ln(skin, 6, 14, -26, 18, -17 + w); ln('#f0d9a8', 1.4, 17, -16 + w, 23, -27 + w); ln('#f0d9a8', 1.4, 19, -16 + w, 26, -26 + w);
+    el(1, -40, 10, 8.5, skin, INK); poly([-9, -41, -8, -48, 1, -51, 10, -47, 11, -42], hair); rr(-9, -45, 20, 4, 1, '#e02f3a'); ln('#e02f3a', 2.5, -9, -43, -15, -39); face(2, -39); el(0, -36, 2, 1.4, '#f49a8a');
+  } else if (kind === 'reviewer') { // thin, beret, selfie stick with a ring light
+    legs('#22303a', 2.6, 15, 3.4); poly([-6, -13, -5, -32, 5, -32, 8, -13], '#2fc4b2', INK); poly([-5, -31, 5, -31, 7, -26, -4, -27], '#ffd34d');
+    ln(skin, 3, 5, -28, 11, -26); ln('#c9ced6', 1.6, 11, -26, 19, -46); el(20, -51, 6.5, 6.5, '#fffbe6', INK); el(20, -51, 4, 4, '#26304a'); rr(18, -54, 4, 6, 1, '#7fd4ff');
+    el(0, -39, 6, 7, skin, INK); poly([-7, -34, -7, -43, 6, -43, 4, -40, -4, -39], '#8a4b2c'); el(-2, -45, 9, 3.8, '#d63b6a', INK); el(-3, -49, 1.4, 1.4, '#d63b6a'); face(0, -38);
+  } else if (kind === 'owner') { // boss: moustache, neck towel, long apron, belly
+    legs('#3a3144', 4, 12, 5); poly([-10, -11, -11, -30, 10, -30, 13, -20, 10, -11], '#fafafa', INK); poly([-5, -27, 9, -27, 13, -19, 10, -6, -4, -6], '#c22f2f', INK); rr(2, -18, 6, 5, 1, '#8e1f22');
+    if (!o.carry) { ln(skin, 4, 9, -27, 14, -19 + w); ln('#cfd6dd', 2, 14, -19 + w, 18, -32 + w); el(18, -34 + w, 3.6, 2.6, '#e8edf2', INK); }
+    ln('#f3f0e2', 4, -8, -30, 0, -28, 8, -30); el(0, -38, 7.5, 7.5, skin, INK); poly([-8, -36, -9, -43, -5, -42, -5, -38], '#5a4a4a'); el(1, -45, 4, 1.6, '#f6d3ae'); face(0, -39); ln(hair, 2.4, 0, -34.5, 4, -35.5, 8, -34);
+  } else if (kind === 'runner') { // peaked cap, short sleeves, forward lean
+    legs('#26415e', 3, 14); ctx.rotate(0.08); poly([-6, -13, -7, -30, 6, -30, 6, -13], '#ffcf3f', INK); poly([-5, -20, 6, -20, 7, -9, -5, -9], '#26415e');
+    ln(skin, 3, 5, -27, 11, -22); el(0, -37, 6.5, 6.5, skin, INK); poly([-7, -38, -6, -45, 3, -46, 7, -40, 14, -38, 7, -37], '#e0412f', INK); face(0, -36);
+  } else if (kind === 'cleaner') { // headscarf knot, mop taller than she is
+    ln('#b98a52', 2.4, 12, -50, 15, -4); poly([10, -5, 20, -5, 22, 1, 8, 1], '#e9eef2', INK); legs('#5a4a72', 3, 9); poly([-6, -24, -10, -7, 9, -7, 6, -24], '#6fb7e0', INK); poly([-6, -19, -6, -30, 6, -30, 6, -19], '#9ed4f0', INK);
+    ln(skin, 3, 5, -27, 13, -24); el(0, -37, 6.5, 6.5, skin, INK); poly([-8, -33, -7, -43, 0, -46, 7, -41, 2, -39, -4, -38], '#7a4fc0', INK); poly([-7, -36, -15, -40, -14, -32], '#7a4fc0', INK); face(0, -36);
+  }
+  if (o.carry) { ctx.translate(11, sit ? -20 : -20); el(0, 2, o.big ? 12 : 8, o.big ? 4.5 : 3.2, '#eef2f5', INK); food(o.carry, o.big ? 1 : 0.65); }
+  ctx.restore();
+}
+function thing(o, ghost) { // drawn from the middle of its footprint
+  const t = visT;
+  if (o.k === 'table') {
+    el(0, 2, 40, 20, 'rgba(0,0,0,.35)');
+    for (const [x, y] of [[-23, -11.5], [23, 11.5], [23, -11.5], [-23, 11.5]]) { poly([x - 6, y + 3, x - 4, y - 7, x + 4, y - 7, x + 6, y + 3], '#a81f2a', INK); el(x, y - 8, 7.5, 4, '#e23a3f', INK); }
+    ln('#6f7c88', 3, -14, 6, -14, -14); ln('#6f7c88', 3, 14, 6, 14, -14); ln('#6f7c88', 3, 0, 12, 0, -8);
+    poly([-26, -17, 0, -30, 26, -17, 26, -14, 0, -1, -26, -14], '#7d8b98', INK); poly([-26, -17, 0, -30, 26, -17, 0, -4], '#b9c6d1', INK); ln('#e6eef4', 1.2, -20, -17, 0, -27, 12, -21);
+    poly([-10, -20, -7, -13, 7, -13, 10, -20], '#8a4a2c', INK); for (let i = -2; i < 3; i++) el(i * 3.2, -17, 1.7, 1.5, o.gid ? (Math.sin(t * 5 + i * 2) > 0 ? '#ffb347' : '#ff6a2a') : '#5a2c20');
+    el(0, -21, 14, 7, '#c9d2d9', INK); el(0, -21, 11, 5.2, '#b5793c'); poly([-8, -21, -5, -27, 0, -29, 5, -27, 8, -21, 0, -18.5], '#8d99a3', INK); ln('#5c6770', 1, -4, -26, -2, -20); ln('#5c6770', 1, 4, -26, 2, -20);
+    if (o.gid && o.cook) { ctx.save(); ctx.translate(0, -26); food(o.cook, 0.6); ctx.restore(); }
+    if (o.dirty) { for (const [x, y] of [[-15, -17], [14, -15]]) { for (let i = 0; i < 3; i++) el(x, y - i * 2.4, 6, 2.6, i % 2 ? '#d8d2c4' : '#f4efe2', INK); ln('#9a5b2c', 1.6, x - 3, y - 6, x + 3, y - 5); } ln('#7a5a34', 2, -5, -8, 3, -10); }
+  } else if (FOODS[o.k]) {
+    el(0, 2, 24, 11, 'rgba(0,0,0,.35)');
+    poly([-22, -13, 0, -2, 0, 8, -22, -3], '#7a3b2a', INK); poly([22, -13, 0, -2, 0, 8, 22, -3], '#96492f', INK); poly([-22, -13, 0, -24, 22, -13, 0, -2], '#d7dfe6', INK); poly([-17, -13, 0, -21.5, 17, -13, 0, -4.5], '#eef6fb', '#93a3b0');
+    const n = Math.ceil((o.n / tune.tray_size) * 6), spots = [[0, -8], [-8, -12], [8, -12], [0, -14], [-2, -18], [4, -17]];
+    for (let i = n - 1; i >= 0; i--) { ctx.save(); ctx.translate(...spots[i]); food(o.k, 0.72); ctx.restore(); }
+    ln('#c9d4dd', 1.6, -20, -14, -20, -36); ln('#c9d4dd', 1.6, 20, -14, 20, -36); ctx.globalAlpha *= 0.28; poly([-20, -36, 20, -36, 22, -27, -22, -27], '#bfe6ff'); ctx.globalAlpha /= 0.28; ln('#eaf7ff', 1.4, -20, -36, 20, -36);
+  } else if (o.k === 'sauce') {
+    el(0, 2, 22, 10, 'rgba(0,0,0,.35)'); poly([-20, -12, 0, -2, 0, 8, -20, -2], '#5c3a1e', INK); poly([20, -12, 0, -2, 0, 8, 20, -2], '#74491f', INK); poly([-20, -12, 0, -22, 20, -12, 0, -2], '#a56a30', INK);
+    for (const [x, y] of [[-9, -12], [0, -16], [9, -12], [0, -7]]) { ctx.save(); ctx.translate(x, y - 2); food('sauce', 0.7); ctx.restore(); }
+  } else if (o.k === 'lamp') {
+    el(0, 0, 10, 5, 'rgba(0,0,0,.35)'); poly([-7, 0, 0, -4, 7, 0, 0, 4], '#4b4457', INK); ln('#8f7a5a', 3.4, 0, 0, 0, -62); ln('#8f7a5a', 2.4, -14, -58, 14, -58);
+    for (const x of [-13, 0, 13]) { ln(INK, 1, x, -58, x, -52); poly([x - 5, -44, x - 6, -50, x - 3, -53, x + 3, -53, x + 6, -50, x + 5, -44], '#ff7a35', '#7b2a12'); ln('#ffd98a', 1.4, x - 4, -48, x + 4, -48); }
+  }
+}
+
+// ---- The yard ------------------------------------------------------------------------------------------
+function light(x, y, up, r, a) { const [sx, sy] = scr(x, y); lights.push([sx, sy - up * cam.z, r * cam.z, a]); }
+function at(x, y, fn) { const [sx, sy] = scr(x, y); ctx.save(); ctx.translate(sx, sy); ctx.scale(cam.z, cam.z); fn(); ctx.restore(); }
+function quad(x0, y0, x1, y1, c, o) { poly([...scr(x0, y0), ...scr(x1, y0), ...scr(x1, y1), ...scr(x0, y1)], c, o); }
+function world() {
+  const s = state; lights = [];
+  clear('#141a38');
+  // far shophouses with lit windows, behind the two back fences
+  for (let i = 0; i < 9; i++) {
+    const w = 2.2, h = 70 + (i * 37 % 50);
+    for (const side of [0, 1]) {
+      const a = side ? scr(i * w - 1, -1.6) : scr(-1.6, i * w - 1), b = side ? scr(i * w + w - 1.15, -1.6) : scr(-1.6, i * w + w - 1.15), z = cam.z;
+      poly([a[0], a[1], b[0], b[1], b[0], b[1] - h * z, a[0], a[1] - h * z], ['#4a4f86', '#565088', '#41497c'][(i + side) % 3], '#2a2d58');
+      for (let j = 0; j < 4; j++) { const f = 0.18 + (j % 2) * 0.42, u = (h - 20 - Math.floor(j / 2) * 26) * z, x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f, x2 = a[0] + (b[0] - a[0]) * (f + 0.24), y2 = a[1] + (b[1] - a[1]) * (f + 0.24);
+        poly([x, y - u, x2, y2 - u, x2, y2 - u + 13 * z, x, y - u + 13 * z], (i * 3 + j + side) % 4 === 0 ? '#ffcf70' : '#2c3164'); }
+    }
+  }
+  quad(-6, -1, GX + 8, GY, '#4d5378'); // dirt around the yard
+  quad(-6, GY, GX + 8, GY + 2.6, '#8a87a0'); quad(-6, GY + 2.6, GX + 8, GY + 8, '#3b3d58'); // pavement, road
+  for (let i = -5; i < GX + 7; i += 2) quad(i, GY + 5, i + 1.1, GY + 5.2, '#d9c46a');
+  for (let x = 0; x < GX; x++) for (let y = 0; y < GY; y++) quad(x, y, x + 1, y + 1, (x + y) % 2 ? '#a89a96' : '#b3a49c', 'rgba(70,55,70,.35)');
+  quad(DOOR[0] - 1, GY - 0.95, DOOR[0] + 1, GY + 0.5, '#b8382e', '#ffcf70'); // welcome mat
+  // back fences: corrugated sheets
+  for (const side of [0, 1]) for (let i = 0; i < (side ? GX : GY); i++) {
+    const a = side ? scr(i, 0) : scr(0, i), b = side ? scr(i + 1, 0) : scr(0, i + 1), h = 26 * cam.z;
+    poly([a[0], a[1], b[0], b[1], b[0], b[1] - h, a[0], a[1] - h], i % 2 ? '#3f8f8a' : '#4aa09a', '#245a5c');
+  }
+  const tool = s.tool || (s.held && s.held.k);
+  if (tool) { ctx.lineWidth = 1; for (let x = 0; x < GX; x++) for (let y = 0; y < GY; y++) quad(x, y, x + 1, y + 1, 'rgba(255,230,160,.05)', 'rgba(255,230,160,.4)'); }
+
+  const list = [];
+  list.push([8.6, () => at(7.5, 0.5, kitchen)]); light(7.5, 1, 30, 150, 1);
+  const hov = scene === 'play' && !tool && !overUI() ? under(mouse.x, mouse.y) : null;
+  for (const o of s.objs) {
+    if (o === s.held) continue;
+    const w = ITEMS[o.k].w, cx = o.x + w / 2, cy = o.y + w / 2;
+    const g = o.gid && s.groups.find(q => q.id === o.gid), eat = g && g.m.find(m => m.st === 'eat'); o.cook = eat ? eat.food : '';
+    list.push([cx + cy - (w === 2 ? 0.05 : 0), () => at(cx, cy, () => {
+      if (o === hov && (s.phase === 'prep' || needJob(o))) poly(w === 2 ? [-64, 0, 0, -32, 64, 0, 0, 32] : [-32, 0, 0, -16, 32, 0, 0, 16], 'rgba(255,220,120,.3)', '#ffe27a');
+      if (o.drop > 0) { const q = o.drop / 0.25; ctx.translate(0, -26 * q * q); }
+      thing(o);
+    })]);
+    if (o.k === 'table') light(cx, cy, 14, o.gid ? 92 : 40, o.gid ? 0.95 : 0.4); else light(cx, cy, o.k === 'lamp' ? 48 : 16, o.k === 'lamp' ? 150 : 52, o.k === 'lamp' ? 1 : 0.55);
+  }
+  const folk = (p, g) => {
+    const sit = p.st === 'eat' || p.st === 'think' || p.st === 'done', mad = g && (g.angry || g.wait > g.pat * 0.6 && g.st === 'queue' || g.hungry > 5 || p.st === 'attray' && obj(p.tray) && obj(p.tray).n <= 0);
+    list.push([p.x + p.y + 0.02, () => at(p.x, p.y, () => figure(p.kind, p.look, { t: visT + p.bob, walk: p.moving > 0, sit, face: p.face, mad, carry: p.food && p.st !== 'eat' ? p.food : p.carry, big: !!p.carry }))]);
+  };
+  s.groups.forEach(g => g.m.forEach(m => folk(m, g))); s.workers.forEach(w => folk(w));
+  smoke.forEach(q => list.push([q.x + q.y + 0.3, () => at(q.x, q.y, () => { const a = 1 - q.t / 2.2; el(Math.sin(q.t * 2 + q.w) * 5, -q.z - q.t * 26, q.r + q.t * 7, (q.r + q.t * 7) * 0.8, `rgba(235,228,225,${0.26 * a})`); })]));
+  list.sort((a, b) => a[0] - b[0]).forEach(d => d[1]());
+
+  // string lights round the yard
+  const posts = [[0, GY], [0, GY / 2], [0, 0], [GX / 2, 0], [GX, 0], [GX, GY / 2], [GX, GY]], bulbs = [];
+  posts.forEach(([x, y]) => at(x, y, () => ln('#6b5642', 3.5, 0, 0, 0, -82)));
+  for (let i = 0; i < posts.length - 1; i++) {
+    const a = scr(...posts[i]), b = scr(...posts[i + 1]), pts = [];
+    for (let j = 0; j <= 10; j++) { const u = j / 10, x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u - (82 - 60 * u * (1 - u)) * cam.z; pts.push(x, y); if (j && j < 10) bulbs.push([x, y, (i * 7 + j) % 3]); }
+    ln('#2a2030', 1.4, ...pts);
+  }
+  // night: multiply the lit yard, then add the glow back
+  const D = dctx; D.globalCompositeOperation = 'source-over'; D.globalAlpha = 1; D.fillStyle = '#6a74b4'; D.fillRect(0, 0, W / 2, H / 2); D.globalCompositeOperation = 'lighter';
+  for (const [x, y, r, a] of lights) { D.globalAlpha = a; D.drawImage(glowImg, (x - r) / 2, (y - r * 0.7) / 2, r, r * 0.7); }
+  D.globalAlpha = 0.2; for (const [x, y] of bulbs) { const r = 70 * cam.z; D.drawImage(glowImg, (x - r) / 2, (y - r / 2) / 2, r, r); }
+  ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(dark, 0, 0, W, H); ctx.globalCompositeOperation = 'lighter';
+  for (const [x, y, c] of bulbs) { ctx.globalAlpha = 0.55 + 0.1 * Math.sin(visT * 2 + c * 2); const r = 13 * cam.z; ctx.drawImage(glowImg, x - r, y - r, r * 2, r * 2); }
+  for (const o of s.objs) if ((o.k === 'table' && o.gid) || o.k === 'lamp') { const w = ITEMS[o.k].w / 2, [x, y] = scr(o.x + w, o.y + w), r = 32 * cam.z, u = o.k === 'lamp' ? 48 : 16; ctx.globalAlpha = 0.42 + 0.08 * Math.sin(visT * 7 + o.id); ctx.drawImage(glowImg, x - r, y - u * cam.z - r, r * 2, r * 2); }
+  ctx.restore();
+  bulbs.forEach(([x, y]) => el(x, y + 2, 2.2 * cam.z, 2.8 * cam.z, '#fff0c0'));
+  at(7.5, 0.5, sign);
+  marks(tool);
+}
+function kitchen() {
+  poly([-64, -16, -32, -32, 64, 16, 32, 32], '#4a3830'); poly([-64, -16, 32, 32, 32, 4, -64, -44], '#c9d2d9', INK); poly([32, 32, 64, 16, 64, -12, 32, 4], '#93a0ab', INK); poly([-64, -44, -32, -60, 64, -12, 32, 4], '#e4ebf0', INK);
+  for (let i = 0; i < 3; i++) { ln('#7f8c97', 1.4, -56 + i * 32, -34 + i * 16, -40 + i * 32, -26 + i * 16); ln('#7f8c97', 2, -50 + i * 32, -26 + i * 16, -46 + i * 32, -24 + i * 16); }
+  [['pork', -34, -44], ['veg', -4, -30], ['pork', 26, -15]].forEach(([k, x, y]) => { ctx.save(); ctx.translate(x, y); el(0, 2, 12, 5, '#f7fbff', INK); food(k, 0.9); ctx.restore(); });
+  ln('#8f7a5a', 4, -48, -52, -48, -112); ln('#8f7a5a', 4, 48, -4, 48, -64);
+  for (let i = 0; i < 8; i++) poly([-60 + i * 15, -116 + i * 7.5, -45 + i * 15, -108.5 + i * 7.5, -57 + i * 15, -90 + i * 7.5, -72 + i * 15, -97.5 + i * 7.5], i % 2 ? '#fff4e0' : '#d9372c', INK);
+}
+function sign() { // unlit by the night pass: the shop's neon
+  ctx.save(); ctx.transform(1, 0.5, 0, 1, -8, -130); rr(-76, -18, 152, 36, 6, '#2a0f1e', '#ff7a45'); ctx.shadowColor = '#ff5a2a'; ctx.shadowBlur = 12; bold(`หมูกระทะ ${state.price}.-`, 0, 0, 20, '#ffd98a'); ctx.restore();
+}
+function bubble(x, y, up, fn, c = '#fff8e8') { at(x, y, () => { ctx.translate(0, -up + Math.sin(visT * 4) * 1.5); poly([-4, 10, 4, 10, 0, 17], c, INK); rr(-14, -12, 28, 23, 7, c, INK); fn(); }); }
+function marks(tool) { // over the night: bars, bubbles, the ghost
+  const s = state;
+  for (const o of s.objs) {
+    if (o === s.held) continue;
+    if (FOODS[o.k]) at(o.x + 0.5, o.y + 0.5, () => {
+      const f = o.n / tune.tray_size; rr(-17, 11, 34, 6, 3, '#1a1326', '#f4e3bd'); if (f > 0) rr(-16, 12, 32 * f, 4, 2, f > 0.5 ? '#8fe07a' : f > 0.2 ? '#ffc63f' : '#ff5a48');
+    });
+    const j = s.jobs.indexOf(o.id), mine = s.workers[0] && s.workers[0].job === o.id, up = o.k === 'table' ? 62 : 58, w = ITEMS[o.k].w / 2;
+    if (s.phase === 'night' && (mine || j >= 0)) bubble(o.x + w, o.y + w, up, () => bold(mine ? '1' : String(j + 2), 0, 0, 16, '#1c5a35'), '#b8f2b0');
+    else if (o.k === 'table' && o.dirty) bubble(o.x + w, o.y + w, up, () => { ln('#8a5a2c', 2, 4, -8, -2, 2); poly([-7, 1, 0, 4, -3, 8, -9, 5], '#6fb7e0', INK); });
+    else if (FOODS[o.k] && o.n <= 0) bubble(o.x + w, o.y + w, up, () => { food(o.k, 0.9); ln('#d3281e', 3, -9, 7, 9, -8); }, '#ffd9cf');
+  }
+  for (const g of s.groups) {
+    if (g.st === 'queue' && g.wait > 2) { const m = g.m[0]; at(m.x, m.y, () => { const f = 1 - g.wait / g.pat; rr(-14, -66, 28, 6, 3, '#1a1326', '#f4e3bd'); rr(-13, -65, 26 * Math.max(0.05, f), 4, 2, f > 0.4 ? '#8fe07a' : '#ff5a48'); }); }
+    if (g.st === 'seated' && s.limit && g.sit) { const o = obj(g.table); at(o.x + 1, o.y + 1, () => { const f = clamp(1 - g.sit * 2 / s.limit, 0, 1); rr(-20, 27, 40, 6, 3, '#1a1326', '#f4e3bd'); rr(-19, 28, 38 * Math.max(0.03, f), 4, 2, '#7fc4ff'); }); }
+    if (g.angry && g.st === 'leaving') { const m = g.m[0]; bubble(m.x, m.y, 66, () => ln('#d3281e', 2.4, -8, 3, -4, -5, 0, 3, 4, -5, 8, 3), '#ffd9cf'); }
+  }
+  if (tool && scene === 'play' && (s.kb || !overUI())) {
+    const [x, y] = ghostCell(tool), why = canPlace(tool, x, y, s.held), w = ITEMS[tool].w; quad(x, y, x + w, y + w, why ? 'rgba(255,80,60,.45)' : 'rgba(130,240,140,.4)', why ? '#ff5a48' : '#c8ffc0');
+    at(x + w / 2, y + w / 2, () => { ctx.globalAlpha = 0.75; thing(s.held || { k: tool, n: tune.tray_size, id: 0 }, true); ctx.globalAlpha = 1; });
+    const [sx, sy] = scr(x + w / 2, y + w / 2), msg = why || (s.held ? 'วางตรงนี้ (ย้ายฟรี)' : baht(priceOf(tool))); tag(sx, sy + 40 * cam.z, msg, why ? '#ff9a8a' : '#c8ffc0');
+  }
+  s.pops.forEach(p => { const [x, y] = scr(p.x, p.y); ctx.globalAlpha = clamp(2 - p.t * 1.2, 0, 1); ctx.lineWidth = 4; ctx.strokeStyle = '#1a1326'; ctx.font = `bold 19px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.strokeText(p.s, x, y - 50 - p.t * 34); bold(p.s, x, y - 50 - p.t * 34, 19, p.c); ctx.globalAlpha = 1; ctx.lineWidth = 1; });
+}
+function tag(x, y, s, c) { ctx.font = `bold 15px ${FONT}`; const w = ctx.measureText(s).width + 18; rr(x - w / 2, y - 13, w, 26, 7, 'rgba(20,14,34,.92)', c); bold(s, x, y, 15, c); }
+
+// ---- HUD ---------------------------------------------------------------------------------------------------
+const CREAM = '#fbeed2', DIM = '#c9b99a', PANEL = 'rgba(24,16,38,.93)', EDGE = '#8a5630', HOT = '#ff8a3c';
+const inside = b => mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h;
+const overUI = () => buttons.some(inside);
+function panel(x, y, w, h) { ctx.lineWidth = 1.5; rr(x, y, w, h, 10, PANEL, EDGE); ctx.lineWidth = 1; buttons.push({ x, y, w, h }); }
+function button(x, y, w, h, label, fn, o = {}) {
+  const b = { x, y, w, h, fn: o.off ? null : fn }, on = !o.off && inside(b); buttons.push(b);
+  ctx.lineWidth = 1.5; rr(x, y, w, h, 8, o.off ? '#3a3044' : o.hot ? (on ? '#ffa75c' : '#f07a2c') : on ? '#6a4636' : o.sel ? '#7a4a24' : '#46303a', o.sel ? '#ffe27a' : o.hot ? '#ffd98a' : EDGE); ctx.lineWidth = 1;
+  if (label) bold(label, x + w / 2, y + h / 2 + 1, o.size || 16, o.off ? '#9a8d99' : o.hot ? '#2a1008' : CREAM);
+}
+function bar(x, y, w, h, f, c) { rr(x, y, w, h, h / 2, '#120c1e', '#6a4a3a'); if (f > 0) rr(x + 1, y + 1, Math.max(h - 2, (w - 2) * clamp(f, 0, 1)), h - 2, h / 2 - 1, c); }
+function hud() {
+  const s = state, night = s.phase === 'night';
+  // top: money, night, clock, stars, speed
+  panel(10, 8, 1260, 50);
+  el(36, 33, 14, 14, '#e8a92c', '#7b4a10'); bold('฿', 36, 34, 17, '#5a3208');
+  bold(Math.round(s.shown).toLocaleString('en-US'), 58, 34, 24, s.money < rent() + wages() ? '#ff8a7a' : '#ffe27a', 'left');
+  text(`เป้าหมาย ${baht(tune.goal_money)}`, 178, 23, 14, DIM, 'left'); bar(178, 35, 190, 12, s.money / tune.goal_money, '#ffb63f');
+  bold(`คืนที่ ${s.night}/${tune.nights}`, 436, 34, 19, CREAM);
+  const mins = Math.min(300, s.clock / tune.night_seconds * 300);
+  text(night ? `${18 + Math.floor(mins / 60)}:${String(Math.floor(mins % 60)).padStart(2, '0')} น.` : 'เตรียมร้าน', 545, 34, 18, night ? '#ffd98a' : '#9df0b0');
+  for (let i = 0; i < 5; i++) { star(628 + i * 23, 34, 10, '#4a3a4c'); const f = clamp(s.stars - i, 0, 1); if (f > 0) { ctx.save(); ctx.beginPath(); ctx.rect(618 + i * 23, 20, 20 * f, 28); ctx.clip(); star(628 + i * 23, 34, 10, '#ffcf3f'); ctx.restore(); } }
+  text(s.stars.toFixed(1), 750, 34, 16, CREAM);
+  button(1000, 16, 62, 34, s.paused ? 'เล่น' : 'หยุด', () => { s.paused = !s.paused; }, { sel: s.paused, off: !night, size: 15 });
+  [1, 2, 3].forEach(n => button(1026 + n * 42, 16, 38, 34, `x${n}`, () => { s.speed = n; }, { sel: s.speed === n && night, off: !night, size: 15 }));
+  button(1200, 16, 60, 34, muted ? 'เปิดเสียง' : 'ปิดเสียง', () => setMuted(!muted), { size: 12 });
+  // left: goals now, tonight, the run, and where the money goes
+  panel(10, 66, 224, 212); const g = GOALS[s.goal];
+  bold('เป้าถัดไป', 22, 84, 15, HOT, 'left');
+  if (g) { text(g.text, 22, 104, 15, CREAM, 'left'); bar(22, 116, 200, 9, g.get(s) / g.n, '#8fe07a'); text(g.un ? `ปลดล็อก: ${ITEMS[g.un].name}` : 'โบนัส ฿1,000', 22, 136, 14, '#9df0b0', 'left'); }
+  else text('ทำครบทุกเป้าแล้ว!', 22, 104, 15, CREAM, 'left');
+  bold('เป้าคืนนี้', 22, 159, 15, HOT, 'left'); text(`รับ ${s.day.heads}/${heads()} คน  (+${baht(nightPrize())})`, 22, 178, 15, s.prized ? '#9df0b0' : CREAM, 'left');
+  text('รายรับ', 22, 205, 14, DIM, 'left'); text(baht(sum(s.day.in)), 222, 205, 15, '#9df0b0', 'right');
+  text('วัตถุดิบ', 22, 225, 14, DIM, 'left'); text('-' + baht(s.day.out['ค่าวัตถุดิบ'] || 0), 222, 225, 15, '#ffb0a0', 'right');
+  text('ค่าเช่า + ค่าแรงคืนนี้', 22, 245, 14, DIM, 'left'); text('-' + baht(rent() + wages()), 222, 245, 15, '#ffb0a0', 'right');
+  text('ซื้อของเข้าร้าน', 22, 265, 14, DIM, 'left'); text('-' + baht(s.day.out['ซื้อของเข้าร้าน'] || 0), 222, 265, 15, '#ffb0a0', 'right');
+  // right: price, time limit, staff
+  panel(1060, 66, 210, 300);
+  bold('ราคาต่อหัว', 1074, 84, 15, HOT, 'left');
+  button(1074, 98, 36, 36, '-', () => { s.price = Math.max(99, s.price - 10); }, { off: night, size: 20 }); button(1220, 98, 36, 36, '+', () => { s.price = Math.min(499, s.price + 10); }, { off: night, size: 20 });
+  bold(baht(s.price), 1165, 117, 24, '#ffe27a'); const r = s.price / fair();
+  text(`ลูกค้ารับได้ราว ${baht(fair())}`, 1165, 146, 14, r > 1.12 ? '#ff9a8a' : r < 0.88 ? '#8fd0ff' : '#9df0b0');
+  bold('เวลานั่ง', 1074, 172, 15, HOT, 'left');
+  button(1074, 186, 182, 34, s.limit ? `จำกัด ${s.limit} นาที` : 'ไม่จำกัดเวลา', () => { s.limit = LIMITS[(LIMITS.indexOf(s.limit) + 1) % 4]; }, { off: night });
+  bold('พนักงาน (ต่อคืน)', 1074, 240, 15, HOT, 'left');
+  [['runners', 'คนเติมของ', tune.wage_runner], ['cleaners', 'คนเก็บโต๊ะ', tune.wage_cleaner]].forEach(([k, n, c], i) => {
+    const y = 256 + i * 52; text(n, 1074, y + 10, 15, CREAM, 'left'); text(baht(c), 1074, y + 30, 14, DIM, 'left');
+    button(1158, y + 3, 30, 32, '-', () => { s[k] = Math.max(0, s[k] - 1); }, { off: night || !s[k], size: 18 }); bold(String(s[k]), 1207, y + 20, 19, CREAM); button(1226, y + 3, 30, 32, '+', () => { s[k] = Math.min(4, s[k] + 1); }, { off: night || s[k] >= 4, size: 18 });
+  });
+  // bottom: the build bar
+  panel(10, 612, 1260, 100); let tip = '';
+  ORDER.forEach((k, i) => {
+    const x = 20 + i * 124, open = s.unlocked.includes(k), b = { x, y: 620, w: 118, h: 84 };
+    button(x, 620, 118, 84, '', () => { s.held = null; s.tool = s.tool === k ? '' : k; }, { off: !open, sel: s.tool === k });
+    if (!open) { rr(x + 48, 646, 22, 17, 3, '#8d7f92'); ctx.beginPath(); ctx.arc(x + 59, 646, 7, Math.PI, 0); ctx.strokeStyle = '#8d7f92'; ctx.lineWidth = 3; ctx.stroke(); ctx.lineWidth = 1; text(ITEMS[k].name, x + 59, 686, 14, '#b3a5b5'); return; }
+    ctx.save(); ctx.translate(x + 36, k === 'lamp' ? 671 : 662); ctx.scale(k === 'table' ? 0.72 : k === 'lamp' ? 0.7 : 0.85, k === 'table' ? 0.72 : k === 'lamp' ? 0.7 : 0.85); thing({ k, n: tune.tray_size, id: 0 }); ctx.restore();
+    bold(baht(priceOf(k)), x + 90, 645, 15, s.money >= priceOf(k) ? '#ffe27a' : '#ff9a8a'); bold(`${i + 1}  ${ITEMS[k].name}`, x + 59, 690, 15, CREAM);
+    if (s.fresh === k) tag(x + 90, 622, 'ใหม่', '#9df0b0');
+    if (inside(b) || s.tool === k) tip = `${ITEMS[k].name}: ${ITEMS[k].tip}`;
+  });
+  if (s.held) button(1020, 622, 240, 80, `ขายคืน ${baht(sellPrice(s.held))} (X)`, sellHeld, { size: 17 });
+  else if (!night) button(1020, 622, 240, 80, 'เปิดร้าน (O)', openShop, { hot: true, size: 26 });
+  else { const q = s.groups.filter(x => x.st === 'queue').length; bold(`คิว ${q} กลุ่ม`, 1140, 645, 19, q > 2 ? '#ff9a8a' : CREAM); text(s.clock >= tune.night_seconds ? 'ปิดรับลูกค้าแล้ว' : `อีก ${Math.ceil(tune.night_seconds - s.clock)} วิ ปิดรับ`, 1140, 672, 16, DIM); bar(1036, 688, 208, 9, s.clock / tune.night_seconds, HOT); }
+  // what to do next, taught as it comes up
+  let hint = tip;
+  if (!tip && !night && s.night === 1) hint = !hasObj('table') ? 'ขั้น 1: เลือกโต๊ะเตา แล้วคลิกวางในลาน' : !hasObj('pork') ? 'ขั้น 2: วางถาดหมู ใกล้ครัวเติมง่าย ใกล้โต๊ะลูกค้าตักบ่อย' : 'ขั้น 3: เพิ่มโต๊ะหรือถาดผักได้อีก พร้อมแล้วกดเปิดร้าน';
+  else if (!tip && !night) hint = 'คลิกของในร้านเพื่อย้ายฟรีหรือขายคืน แล้วกดเปิดร้านเมื่อพร้อม';
+  if (hint) { ctx.font = `bold 17px ${FONT}`; const w = ctx.measureText(hint).width + 36; rr(W / 2 - w / 2, 574, w, 32, 9, 'rgba(24,16,38,.92)', '#ffcf70'); bold(hint, W / 2, 590, 17, '#ffe9b8'); }
+  s.notes.forEach((n, i) => { ctx.globalAlpha = clamp(n.t, 0, 1); ctx.font = `bold 17px ${FONT}`; const w = ctx.measureText(n.s).width + 32; rr(W / 2 - w / 2, 68 + i * 36, w, 31, 9, 'rgba(24,16,38,.92)', n.c); bold(n.s, W / 2, 84 + i * 36, 17, n.c); ctx.globalAlpha = 1; });
+  if (s.banner) { ctx.globalAlpha = clamp(s.banner.t, 0, 1); rr(W / 2 - 250, 196, 500, 72, 14, 'rgba(24,16,38,.88)', s.banner.c || '#ffcf70'); bold(s.banner.s, W / 2, 233, 36, s.banner.c || '#ffd98a'); ctx.globalAlpha = 1; }
+}
+
+// ---- Scenes ---------------------------------------------------------------------------------------------------
+function visuals(dt) {
+  const s = state; visT += dt;
+  s.shown += (s.money - s.shown) * Math.min(1, dt * 7); if (Math.abs(s.money - s.shown) < 1) s.shown = s.money;
+  s.notes.forEach(n => { n.t -= dt; }); s.notes = s.notes.filter(n => n.t > 0); s.pops.forEach(p => { p.t += dt; }); s.pops = s.pops.filter(p => p.t < 1.7);
+  if (s.banner && (s.banner.t -= dt) <= 0) s.banner = null; s.objs.forEach(o => { if (o.drop > 0) o.drop -= dt; });
+}
+function dimmed(x, y, w, h) { ctx.fillStyle = 'rgba(8,6,20,.62)'; ctx.fillRect(0, 0, W, H); buttons = []; panel(x, y, w, h); }
+function endScreen(big, lines) {
+  world(); dimmed(300, 170, 680, 380); bold(big, W / 2, 240, 42, scene === 'results' ? '#ffe27a' : '#ff9a8a');
+  lines.forEach((l, i) => text(l, W / 2, 310 + i * 34, 21, CREAM));
+  button(W / 2 - 150, 456, 300, 60, 'เปิดร้านใหม่ (R)', () => { reset(); scene = 'play'; }, { hot: true, size: 23 });
+}
+const scenes = {
+  figures: {
+    update(dt) { visT += dt; clicks = []; },
+    draw() {
+      clear('#4a5080'); buttons = []; bold('ผู้คนในร้าน', W / 2, 50, 32, CREAM);
+      const row = (list, y) => list.forEach(([k, l, n], i) => { const x = W / 2 + (i - (list.length - 1) / 2) * 190; el(x, y, 62, 20, '#6b6a92'); ctx.save(); ctx.translate(x, y); ctx.scale(3.4, 3.4); figure(k, l, { t: visT }); ctx.restore(); bold(n, x, y + 46, 20, CREAM); });
+      row([['student', 0, 'นักศึกษา'], ['family', 0, 'ครอบครัว: พ่อ'], ['family', 1, 'ครอบครัว: แม่'], ['family', 2, 'ครอบครัว: ลูก'], ['eater', 0, 'สายกินจุ'], ['reviewer', 0, 'สายรีวิว']], 300);
+      row([['owner', 0, 'เถ้าแก่'], ['runner', 0, 'คนเติมของ'], ['cleaner', 0, 'คนเก็บโต๊ะ']], 590);
+    },
+  },
+  title: {
+    update(dt) {
+      visT += dt; uiClick(); if (scene !== 'title') return;
+      const d = loadSave();
+      if (pressed('KeyN') || (!d && (pressed('Enter') || pressed('Space')))) { reset(); scene = 'play'; } else if (d && (pressed('Enter') || pressed('Space'))) { resume(d); scene = 'play'; }
+    },
+    draw() {
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#12163a'); g.addColorStop(0.65, '#3a2350'); g.addColorStop(1, '#6a2f3a'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); buttons = [];
+      const w = []; for (let i = 0; i <= 16; i++) w.push(i * 80, 50 + Math.abs(Math.sin(i * Math.PI / 4)) * 44); ln('#1c1226', 2.5, ...w);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (let i = 1; i < 16; i++) ctx.drawImage(glowImg, w[i * 2] - 44, w[i * 2 + 1] - 36, 88, 88); ctx.restore(); for (let i = 1; i < 16; i++) el(w[i * 2], w[i * 2 + 1] + 8, 6, 8, '#fff0c0');
+      ctx.save(); ctx.shadowColor = '#ff5a2a'; ctx.shadowBlur = 26; bold(TITLE, W / 2, 168, 82, '#ffd98a'); ctx.restore();
+      text('จ่ายราคาเดียว กินไม่อั้น แล้วร้านจะรอดไหม?', W / 2, 238, 24, CREAM);
+      ctx.fillStyle = '#2a1a30'; ctx.fillRect(0, 560, W, 160);
+      const put = (x, y, s, f) => { ctx.save(); ctx.translate(x, y); ctx.scale(s, s); f(); ctx.restore(); };
+      put(230, 600, 3, () => thing({ k: 'table', gid: 1, cook: 'pork', id: 1 })); put(230, 540, 2.2, () => { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.6; ctx.drawImage(glowImg, -50, -50, 100, 100); ctx.restore(); });
+      for (let i = 0; i < 7; i++) { const t = (visT * 0.35 + i / 7) % 1; el(230 + Math.sin(t * 6 + i) * 16, 510 - t * 170, 10 + t * 26, 8 + t * 20, `rgba(235,228,225,${0.2 * (1 - t)})`); }
+      put(985, 610, 3.3, () => figure('owner', 0, { t: visT, face: -1 })); put(1135, 615, 3, () => figure('eater', 1, { t: visT + 1, face: -1 }));
+      CONTROLS.forEach((c, i) => text(c, W / 2, 292 + i * 29, 18, '#f0dcc0'));
+      const d = loadSave();
+      if (d) { button(W / 2 - 170, 476, 340, 54, `เล่นต่อ คืนที่ ${d.night} (Enter)`, () => { resume(d); scene = 'play'; }, { hot: true, size: 22 }); button(W / 2 - 110, 542, 220, 42, 'เริ่มใหม่ (N)', () => { reset(); scene = 'play'; }, { size: 18 }); }
+      else button(W / 2 - 150, 482, 300, 60, 'เปิดกิจการ (Enter)', () => { reset(); scene = 'play'; }, { hot: true, size: 24 });
+      text(`มีเงิน ${baht(tune.goal_money)} ภายใน ${tune.nights} คืน คือชนะ   เงินติดลบคือเจ๊ง`, W / 2, 640, 20, '#ffd98a');
+    },
+  },
+  play: {
+    update(dt) {
+      const s = state; s.t += dt; const night = s.phase === 'night';
+      const rest = uiClick(); if (scene !== 'play') return;
+      for (const [k, x, y] of [['KeyA', -1, 0], ['KeyD', 1, 0], ['KeyW', 0, -1], ['KeyS', 0, 1]]) if (down.has(k)) { cam.x += x * 420 * dt; cam.y += y * 420 * dt; }
+      cam.x = clamp(cam.x, -340, 480); cam.y = clamp(cam.y, 40, 420);
+      const tool = s.tool || s.held;
+      if (night && !tool) { if (pressed('Space') || pressed('KeyP')) s.paused = !s.paused; ['Digit1', 'Digit2', 'Digit3'].forEach((k, i) => { if (pressed(k)) s.speed = i + 1; }); }
+      if (!night) ORDER.forEach((k, i) => { if (pressed('Digit' + (i + 1)) && s.unlocked.includes(k)) { s.held = null; s.tool = s.tool === k ? '' : k; } });
+      for (const [k, x, y] of [['ArrowLeft', -1, 0], ['ArrowRight', 1, 0], ['ArrowUp', 0, -1], ['ArrowDown', 0, 1]]) if (pressed(k)) { s.kb = true; s.cur = [clamp(s.cur[0] + x, 0, GX - 1), clamp(s.cur[1] + y, 0, GY - 1)]; }
+      if (tool && !night && pressed('Digit0')) s.tool = '';
+      if (pressed('Escape')) { s.tool = ''; s.held = null; }
+      if (pressed('KeyX')) sellHeld();
+      if (tool && pressed('Enter')) { s.kb = true; place(); }
+      if (pressed('KeyO') && !night) openShop();
+      for (const c of rest) {
+        if (c.right) { s.tool = ''; s.held = null; continue; }
+        if (s.tool || s.held) { place(); continue; }
+        const o = under(c.x, c.y); if (!o) continue;
+        if (s.phase === 'prep') { s.held = o; tone(500, 0.05, 'triangle', 0.2); }
+        else if (needJob(o) && !claimed(o)) { if (s.jobs.length < 6) { s.jobs.push(o.id); tone(740, 0.06, 'triangle', 0.25); } }
+        else if (s.jobs.includes(o.id)) s.jobs = s.jobs.filter(i => i !== o.id);
+      }
+      if (!s.paused) {
+        const n = s.phase === 'night' ? s.speed : 1;
+        for (let i = 0; i < n && s.phase === 'night'; i++) { s.people().forEach(p => { p.moving--; }); simulate(dt); if (scene !== 'play') return; }
+        for (const q of smoke) q.t += dt * n; for (let i = smoke.length - 1; i >= 0; i--) if (smoke[i].t > 2.2) smoke.splice(i, 1);
+        checkGoals();
+      }
+      visuals(dt);
+    },
+    draw() { world(); buttons = []; hud(); if (state.paused) { rr(W / 2 - 170, 290, 340, 76, 14, 'rgba(24,16,38,.9)', '#ffcf70'); bold('หยุดชั่วคราว', W / 2, 318, 28, '#ffd98a'); text('กด Space เล่นต่อ (สั่งงานระหว่างหยุดได้)', W / 2, 348, 15, CREAM); } },
+  },
+  summary: {
+    update(dt) { visuals(dt); uiClick(); if (scene === 'summary' && (pressed('Enter') || pressed('Space'))) nextNight(); },
+    draw() {
+      const s = state, d = s.day, m = s.summary; world(); dimmed(210, 62, 860, 596);
+      bold(`สรุปคืนที่ ${m.night}`, W / 2, 98, 32, '#ffd98a'); let y = 146;
+      bold('เงินเข้าออก', 246, y, 19, HOT, 'left');
+      const rows = [...Object.entries(d.in).map(([k, v]) => [k, v]), ...Object.entries(d.out).map(([k, v]) => [k, -v])];
+      rows.forEach(([k, v]) => { y += 30; text(k, 246, y, 18, CREAM, 'left'); bold((v > 0 ? '+' : '') + baht(v), 610, y, 18, v >= 0 ? '#9df0b0' : '#ffb0a0', 'right'); });
+      y = Math.max(y + 40, 400); ln(EDGE, 1.5, 246, y - 20, 610, y - 20);
+      bold('กำไรจากการขาย', 246, y + 4, 19, CREAM, 'left'); bold(baht(m.profit), 610, y + 4, 24, m.profit >= 0 ? '#9df0b0' : '#ff8a7a', 'right');
+      bold('เงินในร้าน', 246, y + 40, 19, CREAM, 'left'); bold(baht(s.money), 610, y + 40, 24, s.money >= 0 ? '#ffe27a' : '#ff8a7a', 'right');
+      bold('ใครทำกำไรให้ร้าน', 660, 146, 19, HOT, 'left'); let yy = 206;
+      Object.keys(KINDS).forEach(k => { const q = d.kinds[k]; ctx.save(); ctx.translate(684, yy + 16); ctx.scale(0.95, 0.95); figure(k, 0, { t: visT }); ctx.restore(); text(`${KINDS[k].name} ${q ? q.heads : 0} คน`, 722, yy - 4, 17, CREAM, 'left'); const net = q ? q.in - q.cost : 0; bold(q ? `${net >= 0 ? '+' : ''}${baht(net / q.heads)} ต่อหัว` : '-', 1034, yy - 4, 17, net >= 0 ? '#9df0b0' : '#ff8a7a', 'right'); yy += 58; });
+      text(`รอคิวไม่ไหว ${d.left} คน   ไม่มีของกิน ${d.stormed} คน`, 660, yy, 16, d.left + d.stormed ? '#ffb0a0' : DIM, 'left'); text(`คะแนนร้าน ${s.stars.toFixed(1)} ดาว`, 660, yy + 27, 16, '#ffd98a', 'left');
+      rr(246, 512, 788, 44, 9, '#3a2630', '#ffcf70'); bold(m.tip, W / 2, 535, 17, '#ffe9b8');
+      const end = s.money < 0 || s.money >= tune.goal_money || s.night >= tune.nights;
+      button(W / 2 - 160, 574, 320, 60, end ? 'ดูผล (Enter)' : `ไปคืนที่ ${s.night + 1} (Enter)`, nextNight, { hot: true, size: 23 });
+    },
+  },
+  over: {
+    update(dt) { visuals(dt); uiClick(); if (scene === 'over' && (pressed('KeyR') || pressed('Enter'))) { reset(); scene = 'play'; } },
+    draw() { endScreen(state.gained, [`อยู่รอดถึงคืนที่ ${state.night} เงินในร้าน ${baht(state.money)}`, `รับลูกค้าไป ${state.totalHeads} คน  กำไรดีที่สุด ${baht(state.bestProfit)}`, state.summary ? state.summary.tip : '']); },
+  },
+  results: {
+    update(dt) { visuals(dt); uiClick(); if (scene === 'results' && (pressed('KeyR') || pressed('Enter'))) { reset(); scene = 'play'; } },
+    draw() { endScreen(state.gained, [`เก็บเงินได้ ${baht(state.money)} ในคืนที่ ${state.night}`, `รับลูกค้า ${state.totalHeads} คน  ร้าน ${state.stars.toFixed(1)} ดาว`, 'ลองทำให้ได้ในคืนที่น้อยลงดูไหม?']); },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP; // draw between steps, so the view never judders
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
