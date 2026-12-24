@@ -9,3 +9,22 @@
 #   date: 2026-01-31
 #   ships: true               # false for a file only the build uses
 #   placeholder: true         # until it is replaced; leave the line out otherwise
+- path: assets/fonts.js
+  origin: licensed
+  tool: "base64 of Anuphan-VariableFont_wght.ttf and Kanit-SemiBold.ttf"
+  source: {vendor: "Cadson Demak", product: "Anuphan, Kanit", url: "https://fonts.google.com"}
+  licence: {id: OFL-1.1}
+  date: 2026-12-25
+  ships: true
+- path: assets/OFL-anuphan.txt
+  origin: licensed
+  source: {vendor: "Google Fonts", product: "Anuphan licence", url: "https://github.com/google/fonts"}
+  licence: {id: OFL-1.1}
+  date: 2026-12-25
+  ships: true
+- path: assets/OFL-kanit.txt
+  origin: licensed
+  source: {vendor: "Google Fonts", product: "Kanit licence", url: "https://github.com/google/fonts"}
+  licence: {id: OFL-1.1}
+  date: 2026-12-25
+  ships: true
